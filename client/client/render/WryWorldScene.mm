@@ -16,6 +16,9 @@
 #include <bit>
 #include <random>
 
+#include <map>
+#include <string>
+
 #include <MetalKit/MetalKit.h>
 
 #include <sqlite3.h>
@@ -66,6 +69,25 @@ struct WryNumberGlyph {
     simd_float4 uv_rect;
     simd_float4 tint;
 };
+
+// A catalog mesh as the scene places it: its id in the pool (-1: not
+// loaded, draws nothing) and the catalog's scale and offset
+// (presentation.hpp MeshEntry)
+struct WryPlacedMesh {
+    int mesh = -1;
+    float scale = 1.0f;
+    simd_float3 offset = {};
+};
+
+// The mesh standing at `location` (render space), turned `yaw` clockwise
+// seen from above; the catalog's offset is in the world's axes
+static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_float4 location, float yaw) {
+    location.xyz += placed.offset;
+    simd_float4x4 A = simd_matrix_translate(location);
+    if (yaw != 0.0f)
+        A = simd_mul(A, simd_matrix_rotate(yaw, simd_make_float3(0.0f, 0.0f, -1.0f)));
+    return simd_mul(A, simd_matrix_scale(placed.scale));
+}
 
 @implementation WryWorldScene
 {
@@ -232,29 +254,26 @@ struct WryNumberGlyph {
     simd_float4 _si_coordinate[5];
     
     // Every mesh's geometry and materials (render/mesh_pool.hpp), made
-    // once per process and shared; the meshes below are ids into the
-    // pool (-1: the file was missing).  The frame's instances are this
-    // scene's
+    // once per process and shared: the catalog's meshes
+    // (assets/meshes.json, presentation().mesh), in its order.  What the
+    // game draws is the catalog's roles; `mesh-preview` reaches any mesh
+    // by name.  The frame's instances are this scene's
     WryMeshPool* _meshPool;
     WryMaterialTable* _meshMaterials;
     wry::MeshDrawList _meshDraws;
-    int _mine_mesh;
-    int _furnace_mesh;
-    // The visualization of MATTER_SHIPPING_CONTAINER
-    int _container_mesh;
+    WryPlacedMesh _meshRole[wry::MESH_ROLE_COUNT];
+    std::map<std::string, WryPlacedMesh> _meshByName;
+    // MESH_ROLE_CONTAINER is the visualization of MATTER_SHIPPING_CONTAINER.
     // The terrain matters (MATTER_WATER .. MATTER_LIMESTONE) are a dark
     // tile captioned with the kind (atlas row 2, by name from assets.json)
     // carrying a pile of it: sand art in an invisible cube, poured in
-    // light grey layers (assets meshes/sandbox.gltf, tools/sandbox_gen.py
-    // or sandbox_photo.py), tinted presentation().matter_color
-    int _sandbox_mesh;
+    // light grey layers (MESH_ROLE_PILE: assets meshes/sandbox.gltf,
+    // tools/sandbox_gen.py or sandbox_photo.py), tinted
+    // presentation().matter_color
     // The Ship (spawner.hpp): a bulk carrier assembled from a kit of
     // one-cell modules, prow + four holds + stern (assets
     // meshes/ship_*.gltf, ship_palette.png, tools/ship_gen.py), authored
-    // prow +x
-    int _ship_prow_mesh;
-    int _ship_hold_mesh;
-    int _ship_stern_mesh;
+    // prow +x (MESH_ROLE_SHIP_PROW, _HOLD, _STERN)
     std::array<simd_float4, std::size(wry::MATTER_NAMES)> _matter_coordinate;
     std::array<bool, std::size(wry::MATTER_NAMES)> _matter_has_coordinate;
 
@@ -279,19 +298,6 @@ struct WryNumberGlyph {
     NSLog(@"%s\n", __PRETTY_FUNCTION__);
 }
 
-// The mesh files, in the pool's order (the raster passes draw in it, and
-// the path tracer's image depends on it); a mesh's name is its file's
-// stem.  glTF, written by assets/tools (gltf_write.py; docs/meshes.md)
-static const char* const kMeshFiles[] = {
-    "meshes/furnace.gltf",
-    "meshes/mine.gltf",
-    "meshes/container20.gltf",
-    "meshes/sandbox.gltf",
-    "meshes/ship_prow.gltf",
-    "meshes/ship_hold.gltf",
-    "meshes/ship_stern.gltf",
-};
-
 // The decodes the init below makes, by the same paths and premultiplication
 // (newTextureFromResource: and newMipmappedTextureFromResource: premultiply;
 // the symbol atlas and glyphs do not).  The tiny constant-colour textures
@@ -312,8 +318,9 @@ static const char* const kMeshFiles[] = {
     for (const char* name : {"terrain/Terrain_Albedo", "terrain/Terrain_NormalGL", "terrain/Terrain_ORM",
                              "day", "sandbox_photo", "Container20_AO", "Container20_Normal", "testpattern"})
         preload->image(wry::path_for_resource(name, "png"), true);
-    for (const char* file : kMeshFiles)
-        preload->model(file);
+    // Every mesh of the catalog (assets/meshes.json)
+    for (wry::MeshEntry const& entry : wry::presentation().mesh.meshes)
+        preload->model(std::string(entry.file.chars.data(), entry.file.chars.size()));
 }
 
 // The Metal device, command queue, shader library, depth-stencil states,
@@ -788,42 +795,51 @@ static const char* const kMeshFiles[] = {
             // buffer file with their modification times, so an edited
             // mesh rebuilds the library at the next scene (the old one
             // stays cached: nothing evicts).  The materials' images are
-            // the context's cached textures
+            // the context's cached textures.  The meshes are the
+            // catalog's (assets/meshes.json), in its order (the raster
+            // passes draw in it, and the path tracer's image depends on
+            // it)
             wry::LoadTimer timer("mesh library");
+            const wry::MeshCatalog& catalog = wry::presentation().mesh;
+            auto text = [](wry::String const& t) { return std::string(t.chars.data(), t.chars.size()); };
             NSMutableString* key = [NSMutableString stringWithString:@"mesh library"];
-            for (const char* file : kMeshFiles) {
-                std::filesystem::path stem = file;
+            for (wry::MeshEntry const& entry : catalog.meshes) {
+                std::filesystem::path stem = text(entry.file);
+                const std::string extension = stem.extension().string();
                 stem.replace_extension();
-                NSString* name = [NSString stringWithUTF8String:stem.c_str()];
-                [key appendFormat:@"|%@|%@", [_ctx assetKeyForResource:name ofType:@"gltf" recipe:@"mesh"],
-                                             [_ctx assetKeyForResource:name ofType:@"bin" recipe:@"mesh"]];
+                NSString* resource = [NSString stringWithUTF8String:stem.c_str()];
+                NSString* type = [NSString stringWithUTF8String:(extension.empty() ? "" : extension.c_str() + 1)];
+                // (a .glb has no .bin beside it: that key just never changes)
+                [key appendFormat:@"|%s=%@|%@", text(entry.name).c_str(),
+                                  [_ctx assetKeyForResource:resource ofType:type recipe:@"mesh"],
+                                  [_ctx assetKeyForResource:resource ofType:@"bin" recipe:@"mesh"]];
             }
             WryMeshLibrary* library = _ctx.assetCache[key];
             if (!library) {
                 wry::MeshPoolData data;
                 std::vector<std::string> problems;
-                for (const char* file : kMeshFiles) {
+                for (wry::MeshEntry const& entry : catalog.meshes) {
+                    const std::string file = text(entry.file);
                     // Preloaded (read on the pool), or now
                     std::optional<wry::gltf::Model> model;
                     if (wry::AssetPreload* preload = _ctx.assetPreload) {
-                        wry::LoadTimer timer("  take preloaded ", file);
+                        wry::LoadTimer timer("  take preloaded ", file.c_str());
                         model = preload->take_model(file);
                     }
                     if (!model) {
-                        wry::LoadTimer timer("  gltf::load ", file);
+                        wry::LoadTimer timer("  gltf::load ", file.c_str());
                         std::string error;
                         model = wry::gltf::load(file, &error);
                         if (!model)
                             problems.push_back(error);
                     }
-                    const std::string name = std::filesystem::path(file).stem().string();
                     if (model) {
                         for (const std::string& warning : model->warnings)
-                            problems.push_back(std::string(file) + ": " + warning);
-                        (void) data.add(name, *model);
+                            problems.push_back(file + ": " + warning);
+                        (void) data.add(text(entry.name), *model);
                     } else {
                         // Keeps its place and its name; draws nothing
-                        (void) data.add(name, nullptr, 0, nullptr, 0, 0);
+                        (void) data.add(text(entry.name), nullptr, 0, nullptr, 0, 0);
                     }
                 }
                 library = [[WryMeshLibrary alloc] initWithContext:_ctx data:data warnings:&problems];
@@ -836,16 +852,18 @@ static const char* const kMeshFiles[] = {
             _meshPool = library.pool;
             _meshMaterials = library.materials;
             _meshDraws.reset([_meshPool meshes].size());
-            _furnace_mesh = [library meshNamed:"furnace"];
-            _mine_mesh = [library meshNamed:"mine"];
-            // Baked-detail workflow: the render mesh is a 12-triangle box
-            // proxy; the corrugation and door geometry live in the normal
-            // and occlusion maps baked from the high-poly source
-            _container_mesh = [library meshNamed:"container20"];
-            _sandbox_mesh = [library meshNamed:"sandbox"];
-            _ship_prow_mesh = [library meshNamed:"ship_prow"];
-            _ship_hold_mesh = [library meshNamed:"ship_hold"];
-            _ship_stern_mesh = [library meshNamed:"ship_stern"];
+            for (wry::MeshEntry const& entry : catalog.meshes) {
+                WryPlacedMesh placed;
+                placed.mesh = [library meshNamed:text(entry.name)];
+                placed.scale = entry.scale;
+                placed.offset = simd_make_float3(entry.offset[0], entry.offset[1], entry.offset[2]);
+                _meshByName[text(entry.name)] = placed;
+            }
+            // A role without a mesh keeps mesh -1 and draws nothing
+            // (presentation.cpp warned when the catalog was read)
+            for (int role = 0; role != wry::MESH_ROLE_COUNT; ++role)
+                if (wry::MeshEntry const* entry = catalog.role(role))
+                    _meshRole[role] = _meshByName[text(entry->name)];
         }
                     
         {
@@ -2022,10 +2040,9 @@ static const char* const kMeshFiles[] = {
                                (wry::i32)((wry::u32)focus_tile.y + (wry::u32)j)};
     };
 
-    // The container proxy is authored at real scale (6.058 x 2.438 x 2.591
-    // meters, Z-up, base at z = 0, long axis along x); this scale seats it
-    // within one grid cell.
-    constexpr float container_mesh_scale = 0.15f;
+    // (The container proxy is authored at real scale, 6.058 x 2.438 x
+    // 2.591 metres, Z-up, base at z = 0, long axis along x; the catalog's
+    // scale, 0.15, seats it within one grid cell.)
 
     // Bound with setVertexBytes at each pass below.  A persistent shared
     // MTLBuffer here is read at GPU *execution* time, so the next frame's
@@ -2405,12 +2422,13 @@ static const char* const kMeshFiles[] = {
         // the term's own height.
         const float slab_thickness = 20.0f / texels_per_unit;
         // The pile: the sandbox is authored as a unit cube (Z-up, floor
-        // centred on the origin); it is seated on the tile's face 0.6 of
-        // a unit on a side, its centre 1/12 of a unit north of the
-        // tile's, clear of the caption on the south edge (the frame's
-        // panel above the caption band, make_tile_atlas.py)
-        constexpr float pile_scale = 0.6f;
-        constexpr float pile_height = pile_scale;   // the peak meets the lid
+        // centred on the origin); it is seated on the tile's face the
+        // catalog's scale (0.6 of a unit) on a side, its centre 1/12 of
+        // a unit north of the tile's, clear of the caption on the south
+        // edge (the frame's panel above the caption band,
+        // make_tile_atlas.py)
+        const float pile_scale = _meshRole[wry::MESH_ROLE_PILE].scale;
+        const float pile_height = pile_scale;   // the peak meets the lid
         constexpr float pile_north = 2.0f / 24.0f;
         auto has_tile = [&](wry::Term value) -> bool {
             if (!value.is_matter())
@@ -2430,7 +2448,7 @@ static const char* const kMeshFiles[] = {
         // A pile alone, standing on `base` (its floor's centre)
         auto emit_pile = [&](simd_float4 base, wry::Term value) {
             const size_t m = (size_t)value.as_matter();
-            auto A = simd_matrix_translate(base) * simd_matrix_scale(pile_scale);
+            auto A = WryPlacedMeshTransform(_meshRole[wry::MESH_ROLE_PILE], base, 0.0f);
             MeshInstanced pile = {};
             pile.model_transform = A;
             pile.inverse_transpose_model_transform = inverse(transpose(A));
@@ -2439,7 +2457,7 @@ static const char* const kMeshFiles[] = {
             pile.albedo = make<float4>(wry::from_sRGB(c[0] / 255.0f),
                                        wry::from_sRGB(c[1] / 255.0f),
                                        wry::from_sRGB(c[2] / 255.0f), 1.0f);
-            add_mesh_instance(_sandbox_mesh, pile);
+            add_mesh_instance(_meshRole[wry::MESH_ROLE_PILE].mesh, pile);
         };
         auto emit_matter_tile = [&](simd_float4 location, wry::Term value) {
             const size_t m = (size_t)value.as_matter();
@@ -2458,14 +2476,12 @@ static const char* const kMeshFiles[] = {
         // The shipping container: its mesh standing at `base` (its
         // underside), heading-aligned by `yaw`
         auto emit_container = [&](simd_float4 base, float yaw) {
-            auto A = simd_matrix_translate(base);
-            A = A * simd_matrix_rotate(yaw, make<float3>(0.0, 0.0, -1.0));
-            A = A * simd_matrix_scale(container_mesh_scale);
+            auto A = WryPlacedMeshTransform(_meshRole[wry::MESH_ROLE_CONTAINER], base, yaw);
             MeshInstanced m = {};
             m.model_transform = A;
             m.inverse_transpose_model_transform = inverse(transpose(A));
             m.albedo = make<float4>(1.0, 1.0, 1.0, 1.0);
-            add_mesh_instance(_container_mesh, m);
+            add_mesh_instance(_meshRole[wry::MESH_ROLE_CONTAINER].mesh, m);
         };
 
         // The exploded stack follows the followed machine: a new one
@@ -2496,6 +2512,22 @@ static const char* const kMeshFiles[] = {
                 
         // for (const auto& [qi, q] : entities->data) {
             // Entity* q = entities[qi];
+        // `mesh-preview`: catalog meshes standing on tiles, wherever the
+        // view is
+        for (wry::WorldState::MeshPreview const& preview : _model->_mesh_previews) {
+            auto found = _meshByName.find(std::string(preview.name.chars.data(), preview.name.chars.size()));
+            if (found == _meshByName.end())
+                continue;
+            emitting_onscreen = true;
+            const simd_float4 location = make<float4>(_model->render_position(preview.at), 0.0f, 1.0f);
+            const simd_float4x4 A = WryPlacedMeshTransform(found->second, location, preview.yaw);
+            MeshInstanced m = {};
+            m.model_transform = A;
+            m.inverse_transpose_model_transform = inverse(transpose(A));
+            m.albedo = make<float4>(1.0, 1.0, 1.0, 1.0);
+            add_mesh_instance(found->second.mesh, m);
+        }
+
         for (size_t qi = 0; qi != ptrs.size(); ++qi) {
             Entity const* q = ptrs[qi];
             emitting_onscreen = ptr_onscreen[qi];
@@ -2650,35 +2682,35 @@ static const char* const kMeshFiles[] = {
                 for (int k = 0; k != wry::Ship::SHIP_LENGTH; ++k) {
                     wry::Coordinate c = p->cell(k);
                     simd_float4 location = make<float4>(_model->render_position(c), 0.0f, 1.0f);
-                    auto A = simd_matrix_translate(location)
-                        * simd_matrix_rotate(yaw, make<float3>(0.0, 0.0, -1.0));
+                    const WryPlacedMesh& module = _meshRole[(k == 0) ? wry::MESH_ROLE_SHIP_PROW
+                        : (k == wry::Ship::SHIP_LENGTH - 1) ? wry::MESH_ROLE_SHIP_STERN
+                        : wry::MESH_ROLE_SHIP_HOLD];
+                    auto A = WryPlacedMeshTransform(module, location, yaw);
                     MeshInstanced m = {};
                     m.model_transform = A;
                     m.inverse_transpose_model_transform = inverse(transpose(A));
                     m.albedo = make<float4>(1.0, 1.0, 1.0, 1.0);
-                    int mesh = (k == 0) ? _ship_prow_mesh
-                        : (k == wry::Ship::SHIP_LENGTH - 1) ? _ship_stern_mesh
-                        : _ship_hold_mesh;
-                    add_mesh_instance(mesh, m);
+                    add_mesh_instance(module.mesh, m);
                     if ((k != 0) && (k != wry::Ship::SHIP_LENGTH - 1))
                         ship_holds.push_back(c);
                 }
 
             } else if (auto p = dynamic_cast<const LocalizedEntity*>(q)){
 
+                // The mine and the furnace stand a cell north of their
+                // entity (the catalog's offset), half size (its scale)
                 simd_float4 location = make<float4>(_model->render_position(p->_location) + make<float2>(0.0f, 1.0f), 0.0f, 1.0f);
-                auto A = simd_matrix_translate(location) * simd_matrix_scale(0.5f);
-
-                int s = -1;
-                
-                if (auto r = dynamic_cast<const Source*>(q)) {
-                    s = _mine_mesh;
-                } else if (auto r = dynamic_cast<const Sink*>(q)) {
-                    s = _furnace_mesh;
+                const WryPlacedMesh* placed = nullptr;
+                if (dynamic_cast<const Source*>(q)) {
+                    placed = &_meshRole[wry::MESH_ROLE_SOURCE];
+                } else if (dynamic_cast<const Sink*>(q)) {
+                    placed = &_meshRole[wry::MESH_ROLE_SINK];
                 }
-                
+                const int s = placed ? placed->mesh : -1;
+
                 if (s >= 0) {
                     // now make the instance
+                    auto A = WryPlacedMeshTransform(*placed, make<float4>(_model->render_position(p->_location), 0.0f, 1.0f), 0.0f);
                     MeshInstanced m = {};
                     m.model_transform = A;
                     m.inverse_transpose_model_transform = inverse(transpose(A));

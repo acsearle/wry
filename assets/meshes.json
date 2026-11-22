@@ -1,0 +1,21 @@
+{
+  "_comment": "The mesh catalog (docs/meshes.md): the glTF files the renderer loads, and which of them the game draws for what. 'meshes' is keyed by a name of your choosing; 'file' is relative to the binary assets folder (~/Desktop/assets), 'scale' is board cells per file unit (files are in metres; default 1), 'offset' moves the mesh's origin from where it is placed, in cells [east, north, up] (default none). 'roles' maps what the game draws (SINK, SOURCE, CONTAINER, PILE, SHIP_PROW, SHIP_HOLD, SHIP_STERN) to a mesh's name: swap the art for a role here. A mesh no role names is still loaded, and `mesh-preview NAME` in the console shows it. Presentation only: editing this never affects the simulation. A missing file or key falls back to the compiled-in catalog with a warning; this file's 'meshes' replaces the compiled-in list.",
+  "meshes": {
+    "container20": { "file": "meshes/container20.gltf", "scale": 0.15 },
+    "furnace": { "file": "meshes/furnace.gltf", "scale": 0.5, "offset": [0, 1, 0] },
+    "mine": { "file": "meshes/mine.gltf", "scale": 0.5, "offset": [0, 1, 0] },
+    "sandbox": { "file": "meshes/sandbox.gltf", "scale": 0.6 },
+    "ship_hold": { "file": "meshes/ship_hold.gltf" },
+    "ship_prow": { "file": "meshes/ship_prow.gltf" },
+    "ship_stern": { "file": "meshes/ship_stern.gltf" }
+  },
+  "roles": {
+    "SINK": "furnace",
+    "SOURCE": "mine",
+    "CONTAINER": "container20",
+    "PILE": "sandbox",
+    "SHIP_PROW": "ship_prow",
+    "SHIP_HOLD": "ship_hold",
+    "SHIP_STERN": "ship_stern"
+  }
+}

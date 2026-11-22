@@ -11,6 +11,7 @@ the files survive renumbering.
 | `terrain.json` | display name and map tint (`color_srgb`) per terrain kind | `game/presentation.cpp`, at startup |
 | `matter.json` | display name and pile colour per matter kind; `price_compiled_in` is a read-only reference | `game/presentation.cpp`, at startup |
 | `opcodes.json` | DRAFT display name, one-line summary, help text and stack effect per opcode, for antony to edit | `game/presentation.cpp`, at startup; no UI shows it yet |
+| `meshes.json` | the mesh catalog: each glTF file the renderer loads (name, file, scale, offset) and which mesh the game draws for each role (docs/meshes.md) | `game/presentation.cpp`, at startup; the world scene builds its mesh library from it |
 
 Colours are `"#rrggbb"` in sRGB. A `_comment` key in any
 object is ignored.

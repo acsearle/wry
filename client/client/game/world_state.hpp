@@ -142,6 +142,15 @@ namespace wry {
         // margin of cells beyond the view whose objects cast and reflect,
         // and the samples per pixel to stop at.  Issuing the command bumps
         // the generation, which restarts the accumulation
+        // `mesh-preview`: catalog meshes drawn at tiles for looking at
+        // them (the renderer's alone: nothing in the World)
+        struct MeshPreview {
+            String name;            // a catalog mesh (presentation().mesh)
+            Coordinate at;
+            float yaw = 0.0f;       // radians, clockwise seen from above (as a heading)
+        };
+        std::vector<MeshPreview> _mesh_previews;
+
         int _path_trace_view = WRY_PT_VIEW_OFF;
         bool _path_trace_antialias = false;
         int _path_trace_bounces = 16;

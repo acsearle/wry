@@ -12,6 +12,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +34,7 @@
 #include "gui_widget.hpp"
 #include "machine.hpp"
 #include "matter.hpp"
+#include "presentation.hpp"
 #include "save.hpp"
 #include "save_format.hpp"
 #include "session_log.hpp"
@@ -2235,6 +2237,37 @@ namespace wry {
                 if (!std::filesystem::exists(n + ".png"))
                     return Reply::error(String(("no " + n + ".png in assets").c_str()));
                 ws._environment = n;
+                return Reply::ok();
+            })));
+
+        // Looking at a mesh (docs/meshes.md)
+        registry.add(make_command<Ctx>(
+            "mesh-preview", "Draw a mesh of the catalog (assets/meshes.json) standing on a tile, to look at it in either renderer; nothing in the world changes.  The name \"off\" removes every preview; a second preview on a tile replaces the first", Category::local,
+            std::tuple{
+                Param<Ctx, String>{"name", "a catalog mesh's name, or off", String("off")},
+                cursor_param("at", "the tile it stands on"),
+                Param<Ctx, int64_t>{"yaw", "degrees, clockwise seen from above", 0},
+            },
+            with_world([](WorldState& ws, String const& name, Coordinate const& at, int64_t yaw) {
+                if (name == StringView("off")) {
+                    ws._mesh_previews.clear();
+                    return Reply::ok();
+                }
+                MeshCatalog const& catalog = presentation().mesh;
+                if (!catalog.find(name)) {
+                    std::string known;
+                    for (MeshEntry const& m : catalog.meshes) {
+                        known += known.empty() ? "" : ", ";
+                        known.append(m.name.chars.data(), m.name.chars.size());
+                    }
+                    return Reply::error(String(("no such mesh; the catalog has " + known).c_str()));
+                }
+                std::erase_if(ws._mesh_previews, [&](WorldState::MeshPreview const& p) { return p.at == at; });
+                WorldState::MeshPreview preview;
+                preview.name = name;
+                preview.at = at;
+                preview.yaw = (float)(yaw % 360) * (float)(M_PI / 180.0);
+                ws._mesh_previews.push_back(std::move(preview));
                 return Reply::ok();
             })));
 

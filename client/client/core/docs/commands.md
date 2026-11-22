@@ -416,7 +416,11 @@ Illustrative, not exhaustive; arguments in `[]` have defaults.
   (default), 2 over a threadgroup-memory tile, with 1 to 4 taps per side,
   default 2 for a 5 x 5 window), `ssao-repeat [n]` (encode the occlusion
   n times per frame: a measuring aid, see `gpu-time`),
-  `pipette [Coordinate]` -- plus `drop`, `hold Term`.
+  `pipette [Coordinate]` -- plus `drop`, `hold Term`; and
+  `mesh-preview name [Coordinate] [yaw degrees]` (a mesh of the catalog,
+  assets/meshes.json, drawn standing on a tile for looking at it, in the
+  fast renderer or the path tracer; `mesh-preview "off"` removes them
+  all; docs/meshes.md).
 - **event injection** (local): `key KeyCombo [up|down|press]`,
   `type String`, `mouse-move x y`, `click x y [button] [press|down|up]`
   (down, mouse-moves and up make a drag),

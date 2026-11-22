@@ -1,7 +1,8 @@
 # Meshes: one pool, glTF, bindless materials
 
 Status: IN PROGRESS on branch `meshes` (started 2026-11-22).  Stages 0 to
-3 are built; 4 and 5 are planned.  This file is the plan, the decisions and
+3 and the catalog of stage 5 are built; stage 4 and the clean-up are
+left.  This file is the plan, the decisions and
 the log; docs/todo.md and docs/done.md point here.
 
 ## Why
@@ -180,8 +181,26 @@ frame.
    a cut-out, emissive or clear-coat material to exercise those paths.
 4. **Material features**: the factors, one occlusion-roughness-metallic
    map, alpha mask and cutoff, double-sided, emissive, clear-coat.
-5. **A mesh catalog** in `assets/` (entity kind to file, scale, offset)
-   replacing the scene's ivars and constants.
+5. **A mesh catalog.**  DONE 2026-11-22 (ahead of stage 4, whose test
+   asset needs a way onto the board).  `assets/meshes.json` (in the repo;
+   copied into the bundle with the other text assets) lists the meshes
+   the renderer loads, each a name, a glTF file relative to the binary
+   assets folder, a scale (board cells per file unit) and an offset; and
+   maps the game's roles (SINK, SOURCE, CONTAINER, PILE, SHIP_PROW,
+   SHIP_HOLD, SHIP_STERN) to mesh names.  It is a presentation table
+   (`presentation().mesh`, game/presentation.{hpp,cpp}): read once at
+   startup, with the shipped catalog compiled in as the fallback (a test
+   holds the two equal).  The world scene preloads and builds its library
+   from the catalog, in name order, and draws roles; its seven mesh ivars
+   and the container, pile, mine and furnace scale constants are gone
+   (the pile's 1/12 nudge north and the hold's floor height stay in the
+   scene: they belong to the tile art and the ship's shape, not to a
+   mesh).  A mesh no role names is still loaded.
+   `mesh-preview NAME [Coordinate] [YAW]` (console; local) stands any
+   catalog mesh on a tile to look at it in either renderer;
+   `mesh-preview "off"` clears them.
+   Check: all reference frames identical to stage 3's.
+   Left: deleting the old .obj / .mtl files (after stage 4).
 
 ## Notes for later stages
 

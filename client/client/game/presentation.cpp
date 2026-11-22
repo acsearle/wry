@@ -5,6 +5,8 @@
 //  Created by Claude on 2026-11-10.
 //
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -262,6 +264,33 @@ namespace wry {
             k.name = _title_case(_matter_names()[i]);
             std::memcpy(k.color.data(), MATTER_COLOR_SRGB[i], 4);
         }
+        // The meshes as shipped (assets/meshes.json says the same)
+        struct Shipped { const char* name; const char* file; float scale; float offset[3]; };
+        static const Shipped shipped[] = {
+            {"container20", "meshes/container20.gltf", 0.15f, {0.0f, 0.0f, 0.0f}},
+            {"furnace", "meshes/furnace.gltf", 0.5f, {0.0f, 1.0f, 0.0f}},
+            {"mine", "meshes/mine.gltf", 0.5f, {0.0f, 1.0f, 0.0f}},
+            {"sandbox", "meshes/sandbox.gltf", 0.6f, {0.0f, 0.0f, 0.0f}},
+            {"ship_hold", "meshes/ship_hold.gltf", 1.0f, {0.0f, 0.0f, 0.0f}},
+            {"ship_prow", "meshes/ship_prow.gltf", 1.0f, {0.0f, 0.0f, 0.0f}},
+            {"ship_stern", "meshes/ship_stern.gltf", 1.0f, {0.0f, 0.0f, 0.0f}},
+        };
+        for (Shipped const& m : shipped) {
+            MeshEntry e;
+            e.name = String(m.name);
+            e.file = String(m.file);
+            e.scale = m.scale;
+            for (int k = 0; k != 3; ++k)
+                e.offset[k] = m.offset[k];
+            p.mesh.meshes.push_back(std::move(e));
+        }
+        p.mesh.roles[MESH_ROLE_SINK] = String("furnace");
+        p.mesh.roles[MESH_ROLE_SOURCE] = String("mine");
+        p.mesh.roles[MESH_ROLE_CONTAINER] = String("container20");
+        p.mesh.roles[MESH_ROLE_PILE] = String("sandbox");
+        p.mesh.roles[MESH_ROLE_SHIP_PROW] = String("ship_prow");
+        p.mesh.roles[MESH_ROLE_SHIP_HOLD] = String("ship_hold");
+        p.mesh.roles[MESH_ROLE_SHIP_STERN] = String("ship_stern");
         return p;
     }
 
@@ -302,6 +331,121 @@ namespace wry {
         });
     }
 
+    void mesh_catalog_from_json(Presentation& p, StringView text,
+                                std::vector<String>* warnings, StringView file) {
+        Json document;
+        try {
+            document = Json::from(StringView{text});
+        } catch (std::exception const& e) {
+            _warn(warnings, {file, ": does not parse (", StringView(e.what()),
+                             "); using the compiled-in values"});
+            return;
+        }
+        if (!document.is_object()) {
+            _warn(warnings, {file, ": the root is not an object; using the compiled-in values"});
+            return;
+        }
+        Table<String, Json> const& root = document.as_object();
+        for (auto const& [key, value] : root)
+            if (!(key == StringView("_comment")) && !(key == StringView("meshes")) && !(key == StringView("roles")))
+                _warn(warnings, {file, ": unknown key '", key, "' ignored"});
+
+        if (root.contains(StringView("meshes"))) {
+            Json const& list = root.at(StringView("meshes"));
+            if (!list.is_object()) {
+                _warn(warnings, {file, ": 'meshes' is not an object; using the compiled-in meshes"});
+            } else {
+                std::vector<MeshEntry> meshes;
+                for (auto const& [name, record] : list.as_object()) {
+                    if (name == StringView("_comment"))
+                        continue;
+                    if (!record.is_object()) {
+                        _warn(warnings, {file, ": ", name, " is not an object; ignored"});
+                        continue;
+                    }
+                    _check_fields(record, {"file", "scale", "offset"}, file, name, warnings);
+                    MeshEntry e;
+                    e.name = String(name);
+                    _string_field(record, "file", e.file, file, name, warnings);
+                    if (e.file.empty()) {
+                        _warn(warnings, {file, ": ", name, ": no 'file'; the mesh is ignored"});
+                        continue;
+                    }
+                    Table<String, Json> const& fields = record.as_object();
+                    if (fields.contains(StringView("scale"))) {
+                        Json const& v = fields.at(StringView("scale"));
+                        const double scale = v.is_number() ? v.as_number() : 0.0;
+                        if (std::isfinite(scale) && (scale > 0.0))
+                            e.scale = (float)scale;
+                        else
+                            _warn(warnings, {file, ": ", name, ": 'scale' is not a positive number; 1 is used"});
+                    }
+                    if (fields.contains(StringView("offset"))) {
+                        Json const& v = fields.at(StringView("offset"));
+                        bool good = v.is_array() && (v.size() == 3);
+                        for (std::size_t k = 0; good && (k != 3); ++k)
+                            good = v[k].is_number() && std::isfinite(v[k].as_number());
+                        if (good)
+                            for (std::size_t k = 0; k != 3; ++k)
+                                e.offset[k] = (float)v[k].as_number();
+                        else
+                            _warn(warnings, {file, ": ", name, ": 'offset' is not three numbers; none is used"});
+                    }
+                    meshes.push_back(std::move(e));
+                }
+                // The pool's order is the catalog's: by name, whatever
+                // order the file (or the table) gave
+                std::sort(meshes.begin(), meshes.end(), [](MeshEntry const& a, MeshEntry const& b) {
+                    return std::string_view(a.name.chars.data(), a.name.chars.size())
+                        < std::string_view(b.name.chars.data(), b.name.chars.size());
+                });
+                p.mesh.meshes = std::move(meshes);
+            }
+        } else {
+            _warn(warnings, {file, ": no 'meshes'; using the compiled-in meshes"});
+        }
+
+        if (root.contains(StringView("roles"))) {
+            Json const& roles = root.at(StringView("roles"));
+            if (!roles.is_object()) {
+                _warn(warnings, {file, ": 'roles' is not an object; using the compiled-in roles"});
+            } else {
+                for (auto const& [key, value] : roles.as_object()) {
+                    if (key == StringView("_comment"))
+                        continue;
+                    int role = -1;
+                    for (int r = 0; r != MESH_ROLE_COUNT; ++r)
+                        if (key == StringView(MESH_ROLE_NAMES[r]))
+                            role = r;
+                    if (role < 0) {
+                        _warn(warnings, {file, ": unknown role '", key, "' ignored"});
+                        continue;
+                    }
+                    if (!value.is_string()) {
+                        _warn(warnings, {file, ": role ", key, " is not a mesh's name; ignored"});
+                        continue;
+                    }
+                    p.mesh.roles[(std::size_t)role] = String(value.as_string());
+                }
+                String missing;
+                for (int r = 0; r != MESH_ROLE_COUNT; ++r)
+                    if (!roles.as_object().contains(StringView(MESH_ROLE_NAMES[r]))) {
+                        if (!missing.empty())
+                            missing.append(StringView(", "));
+                        missing.append(StringView(MESH_ROLE_NAMES[r]));
+                    }
+                if (!missing.empty())
+                    _warn(warnings, {file, ": missing roles (compiled-in values used): ", missing});
+            }
+        } else {
+            _warn(warnings, {file, ": no 'roles'; using the compiled-in roles"});
+        }
+        for (int r = 0; r != MESH_ROLE_COUNT; ++r)
+            if (!p.mesh.roles[(std::size_t)r].empty() && !p.mesh.role(r))
+                _warn(warnings, {file, ": role ", StringView(MESH_ROLE_NAMES[r]), " names '",
+                                 p.mesh.roles[(std::size_t)r], "', which is not in 'meshes'; it draws nothing"});
+    }
+
     std::filesystem::path presentation_directory() {
         std::error_code ec;
         std::filesystem::path bundle = bundle_resource_directory();
@@ -332,6 +476,7 @@ namespace wry {
             { "terrain.json", &terrain_presentation_from_json },
             { "matter.json",  &matter_presentation_from_json },
             { "opcodes.json", &opcode_presentation_from_json },
+            { "meshes.json",  &mesh_catalog_from_json },
         };
         for (File const& f : files) {
             std::optional<String> text;
@@ -373,6 +518,18 @@ namespace wry {
                     || !(a.opcode[i].summary == b.opcode[i].summary)
                     || !(a.opcode[i].help == b.opcode[i].help)
                     || !(a.opcode[i].stack == b.opcode[i].stack))
+                    return false;
+            if (a.mesh.meshes.size() != b.mesh.meshes.size())
+                return false;
+            for (std::size_t i = 0; i != a.mesh.meshes.size(); ++i) {
+                MeshEntry const& x = a.mesh.meshes[i];
+                MeshEntry const& y = b.mesh.meshes[i];
+                if (!(x.name == y.name) || !(x.file == y.file) || (x.scale != y.scale)
+                    || (std::memcmp(x.offset, y.offset, sizeof x.offset) != 0))
+                    return false;
+            }
+            for (std::size_t i = 0; i != a.mesh.roles.size(); ++i)
+                if (!(a.mesh.roles[i] == b.mesh.roles[i]))
                     return false;
             return true;
         }
@@ -502,15 +659,15 @@ namespace wry {
         co_return;
     };
 
-    // Files: an empty directory (or none) is three warnings and the
-    // compiled-in values; files written there round-trip through
+    // Files: an empty directory (or none) is a warning per file (four) and
+    // the compiled-in values; files written there round-trip through
     // load_presentation
     define_test("presentation_load_files") {
         Presentation const d = default_presentation();
         {
             std::vector<String> w;
             Presentation p = load_presentation(std::filesystem::path(), &w);
-            require(w.size() == 3);
+            require(w.size() == 4);
             require(_same(p, d));
         }
         char pattern[] = "/tmp/wry-presentation-test-XXXXXX";
@@ -520,8 +677,9 @@ namespace wry {
         {
             std::vector<String> w;
             Presentation p = load_presentation(directory, &w);
-            require(w.size() == 3);
+            require(w.size() == 4);
             require(_mentions(w, "terrain.json: not found"));
+            require(_mentions(w, "meshes.json: not found"));
             require(_same(p, d));
         }
         {
@@ -532,7 +690,7 @@ namespace wry {
             require(std::fclose(f) == 0);
             std::vector<String> w;
             Presentation p = load_presentation(directory, &w);
-            require(w.size() == 3);   // terrain's missing keys; matter, opcodes absent
+            require(w.size() == 4);   // terrain's missing keys; matter, opcodes, meshes absent
             require(_mentions(w, "terrain.json: missing keys"));
             require(_mentions(w, "matter.json: not found"));
             require(p.terrain[TERRAIN_COAL].name == StringView("Coal Seam"));
@@ -541,6 +699,64 @@ namespace wry {
         }
         std::error_code ec;
         std::filesystem::remove_all(directory, ec);
+        co_return;
+    };
+
+    // The mesh catalog: a file's meshes replace the compiled-in list
+    // (sorted by name), fields are checked, roles overlay, and a role
+    // naming a missing mesh warns and draws nothing
+    define_test("presentation_mesh_catalog") {
+        Presentation const d = default_presentation();
+        require(d.mesh.meshes.size() == 7);
+        for (int r = 0; r != MESH_ROLE_COUNT; ++r)
+            require(d.mesh.role(r) != nullptr);
+        require(d.mesh.role(MESH_ROLE_CONTAINER)->scale == 0.15f);
+        require(d.mesh.role(MESH_ROLE_SOURCE)->offset[1] == 1.0f);
+        require(d.mesh.role(-1) == nullptr && d.mesh.role(MESH_ROLE_COUNT) == nullptr);
+        require(d.mesh.find(StringView("nothing")) == nullptr);
+        for (std::size_t i = 1; i < d.mesh.meshes.size(); ++i)
+            require(std::string_view(d.mesh.meshes[i - 1].name.chars.data(), d.mesh.meshes[i - 1].name.chars.size())
+                    < std::string_view(d.mesh.meshes[i].name.chars.data(), d.mesh.meshes[i].name.chars.size()));
+        {
+            Presentation p = d;
+            std::vector<String> w;
+            mesh_catalog_from_json(p, StringView(
+                "{ \"meshes\": {"
+                "   \"zebra\": { \"file\": \"meshes/zebra.gltf\", \"scale\": 2, \"offset\": [1, 2, 3] },"
+                "   \"ant\": { \"file\": \"meshes/ant.gltf\", \"scale\": -1, \"offset\": [1, 2], \"colour\": 3 },"
+                "   \"nofile\": { \"scale\": 1 },"
+                "   \"notobject\": 5 },"
+                "  \"roles\": { \"PILE\": \"zebra\", \"SINK\": \"gone\", \"WHEEL\": \"ant\", \"SOURCE\": 7 },"
+                "  \"extra\": 1 }"), &w);
+            require(p.mesh.meshes.size() == 2);
+            require(p.mesh.meshes[0].name == StringView("ant") && p.mesh.meshes[1].name == StringView("zebra"));
+            require(p.mesh.meshes[0].scale == 1.0f && p.mesh.meshes[0].offset[0] == 0.0f);
+            require(p.mesh.meshes[1].scale == 2.0f && p.mesh.meshes[1].offset[2] == 3.0f);
+            require(p.mesh.role(MESH_ROLE_PILE) == &p.mesh.meshes[1]);
+            require(p.mesh.role(MESH_ROLE_SINK) == nullptr);        // names 'gone'
+            require(p.mesh.role(MESH_ROLE_CONTAINER) == nullptr);   // compiled-in name, not in this list
+            require(_mentions(w, "unknown key 'extra'"));
+            require(_mentions(w, "ant: 'scale' is not a positive number"));
+            require(_mentions(w, "ant: 'offset' is not three numbers"));
+            require(_mentions(w, "ant: unknown field 'colour'"));
+            require(_mentions(w, "nofile: no 'file'"));
+            require(_mentions(w, "notobject is not an object"));
+            require(_mentions(w, "unknown role 'WHEEL'"));
+            require(_mentions(w, "role SOURCE is not a mesh's name"));
+            require(_mentions(w, "missing roles"));
+            require(_mentions(w, "role SINK names 'gone'"));
+            require(_mentions(w, "role CONTAINER names 'container20'"));
+        }
+        {
+            // Malformed, or the wrong shapes: the compiled-in catalog stays
+            for (const char* text : {"{", "[1]", "{ \"meshes\": 3, \"roles\": [] }", "{}"}) {
+                Presentation p = d;
+                std::vector<String> w;
+                mesh_catalog_from_json(p, StringView(text), &w);
+                require(_same(p, d));
+                require(!w.empty());
+            }
+        }
         co_return;
     };
 
@@ -591,6 +807,12 @@ namespace wry {
             require(record.as_object().contains(StringView("price_compiled_in")));
             require(record[StringView("price_compiled_in")].as_number() == (double)matter_price((int)m));
         }
+
+        // meshes.json and the compiled-in catalog say the same (the
+        // fallback is what shipped), and every role has its mesh
+        require(_same(p, [&] { Presentation q = p; q.mesh = default_presentation().mesh; return q; }()));
+        for (int r = 0; r != MESH_ROLE_COUNT; ++r)
+            require(p.mesh.role(r) != nullptr);
         co_return;
     };
 
