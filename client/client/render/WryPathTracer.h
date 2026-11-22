@@ -59,12 +59,11 @@ namespace wry {
         const std::vector<bool>* symbol_onscreen;
         const std::vector<WryDecalInstance>* prints;
         const std::vector<WryDecalInstance>* strings;
-        // The meshes: the pool, the frame's instances by mesh, and each
-        // mesh's maps (an entry per pool mesh; the tracer shades the
-        // first WRY_PT_MAX_MESHES meshes with their own maps)
+        // The meshes: the pool, the frame's instances by mesh, and the
+        // materials the pool's vertices name
         WryMeshPool* mesh_pool;
         const MeshDrawList* mesh_draws;
-        const WryMeshTextures* mesh_textures;
+        WryMaterialTable* mesh_materials;
         WryTerrainUniforms board;
         const std::vector<uint8_t>* kinds;
         // The images the surfaces read

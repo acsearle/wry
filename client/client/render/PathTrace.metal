@@ -38,8 +38,6 @@ namespace path_trace {
     // primary rays keep the raster's 160, so silhouettes agree)
     constant int kSecondaryMarchSteps = 512;
 
-    typedef array<texture2d<half>, WRY_PT_MAX_MESHES> MeshMaps;
-
     // ---- Random numbers: pcg4d (Jarzynski and Olano 2020) of (pixel,
     // sample, dimension), so an image is a pure function of the scene and
     // each pixel's sample count
@@ -77,6 +75,7 @@ namespace path_trace {
         const device WryPathTraceTriangle* triangles;
         const device MeshVertex* vertices;
         const device uint* indices;
+        const device MeshMaterial* materials;
         const device uint* cell_start;
         const device uint* cell_items;
         const device float2* cell_z;
@@ -394,9 +393,7 @@ namespace path_trace {
                          texture2d<float> field,
                          texture2d<half> symbol_atlas,
                          texture2d<half> glyphs,
-                         texture2d<half> decal_font,
-                         MeshMaps mesh_albedo, MeshMaps mesh_normal, MeshMaps mesh_roughness,
-                         MeshMaps mesh_metallic, MeshMaps mesh_emissive, MeshMaps mesh_occlusion)
+                         texture2d<half> decal_font)
     {
         constant WryPathTraceUniforms& u = *s.u;
         float3 p = o + hit.t * d;
@@ -482,7 +479,8 @@ namespace path_trace {
             float3 e2 = v2.position.xyz - v0.position.xyz;
             float3 face = cross(e1, e2);
             float3 ng = normalize((it * float4(face, 0.0f)).xyz);
-            uint slot = min(instance.mesh, (uint)WRY_PT_MAX_MESHES - 1);
+            // The triangle's material is its vertices' (one per triangle)
+            MeshMaterial material = s.materials[uint(v0.coordinate.z)];
             float2 duvdx = float2(0.0f), duvdy = float2(0.0f);
             if (filtered) {
                 fp = footprint_on_plane(ray, t_ray, dDdx, dDdy, ng);
@@ -497,14 +495,14 @@ namespace path_trace {
                 duvdy = by.x * du1 + by.y * du2;
             }
             gradient2d g(duvdx, duvdy);
-            float3 albedo = float3(mesh_albedo[slot].sample(trilinear, uv, g).rgb);
-            float3 nt = float3(mesh_normal[slot].sample(trilinear, uv, g).xyz) * 2.0f - 1.0f;
+            float3 albedo = float3(material.albedo.sample(trilinear, uv, g).rgb);
+            float3 nt = float3(material.normal.sample(trilinear, uv, g).xyz) * 2.0f - 1.0f;
             surface.normal = normalize(float3x3(T, B, N) * nt);
             surface.albedo = albedo * instance.tint.rgb;
-            surface.roughness = quantize8(float(mesh_roughness[slot].sample(trilinear, uv, g).g));
-            surface.metallic = quantize8(float(mesh_metallic[slot].sample(trilinear, uv, g).b));
-            surface.emission = float3(mesh_emissive[slot].sample(trilinear, uv, g).rgb);
-            surface.occlusion = float(mesh_occlusion[slot].sample(trilinear, uv, g).r);
+            surface.roughness = quantize8(float(material.roughness.sample(trilinear, uv, g).g));
+            surface.metallic = quantize8(float(material.metallic.sample(trilinear, uv, g).b));
+            surface.emission = float3(material.emissive.sample(trilinear, uv, g).rgb);
+            surface.occlusion = float(material.occlusion.sample(trilinear, uv, g).r);
             surface.geometric = ng;
             // A back face (light and shadow rays only): a thin sheet, lit
             // on the side the ray meets
@@ -683,6 +681,7 @@ namespace path_trace {
                       const device WryPathTraceTriangle* triangles [[buffer(WryPathTraceBufferTriangles)]],
                       const device MeshVertex* vertices [[buffer(WryPathTraceBufferVertices)]],
                       const device uint* indices [[buffer(WryPathTraceBufferIndices)]],
+                      const device MeshMaterial* materials [[buffer(WryPathTraceBufferMaterials)]],
                       const device uint* cell_start [[buffer(WryPathTraceBufferCellStart)]],
                       const device uint* cell_items [[buffer(WryPathTraceBufferCellItems)]],
                       const device float2* cell_z [[buffer(WryPathTraceBufferCellZ)]],
@@ -693,19 +692,13 @@ namespace path_trace {
                       texture2d<half> symbol_atlas [[texture(WryPathTraceTextureSymbols)]],
                       texture2d<half> glyphs [[texture(WryPathTraceTextureGlyphs)]],
                       texture2d<half> decal_font [[texture(WryPathTraceTextureDecalFont)]],
-                      texture2d<half> environment [[texture(WryPathTraceTextureEnvironment)]],
-                      MeshMaps mesh_albedo [[texture(WryPathTraceTextureMeshAlbedo)]],
-                      MeshMaps mesh_normal [[texture(WryPathTraceTextureMeshNormal)]],
-                      MeshMaps mesh_roughness [[texture(WryPathTraceTextureMeshRoughness)]],
-                      MeshMaps mesh_metallic [[texture(WryPathTraceTextureMeshMetallic)]],
-                      MeshMaps mesh_emissive [[texture(WryPathTraceTextureMeshEmissive)]],
-                      MeshMaps mesh_occlusion [[texture(WryPathTraceTextureMeshOcclusion)]])
+                      texture2d<half> environment [[texture(WryPathTraceTextureEnvironment)]])
     {
         const uint2 pixel = uint2(gid.x, u.row_begin + gid.y * u.row_stride);
         if (pixel.x >= (uint)u.viewport.x || pixel.y >= (uint)u.viewport.y)
             return;
 
-        Scene s = { &u, &board, kinds, symbols, decals, instances, meshes, nodes, triangles, vertices, indices,
+        Scene s = { &u, &board, kinds, symbols, decals, instances, meshes, nodes, triangles, vertices, indices, materials,
                     cell_start, cell_items, cell_z, decal_start, decal_items };
 
         const uint slot = 2u * (pixel.y * (uint)u.viewport.x + pixel.x);
@@ -753,9 +746,7 @@ namespace path_trace {
                     break;
                 }
                 Surface surface = shade(s, hit, o, d, primary && !u.antialias, ray, dDdx, dDdy,
-                                        field, symbol_atlas, glyphs, decal_font,
-                                        mesh_albedo, mesh_normal, mesh_roughness, mesh_metallic,
-                                        mesh_emissive, mesh_occlusion);
+                                        field, symbol_atlas, glyphs, decal_font);
                 if (primary && u.view == WRY_PT_VIEW_ALBEDO) {
                     radiance = surface.albedo;
                     break;

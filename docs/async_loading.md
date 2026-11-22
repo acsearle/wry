@@ -173,9 +173,14 @@ shared by every later scene:
 - the mipmapped textures (terrain, container, sandbox, ship palette):
   every newMipmappedTextureFromResource variant now caches; the five
   constant-colour textures through the new sharedTextureFromResource;
-- each mesh's vertex and index buffers (written once by
-  newBufferWithBytes, only read by draws); the WryMesh around them, with
-  its instance array and textures, is still made per scene;
+- the meshes' geometry (written once, only read by draws).  Since
+  2026-11-22 (docs/meshes.md) this is one WryMeshPool, every mesh's
+  vertices and indices in one pair of buffers, under one key made of every
+  mesh file's name, modification time and recipe, so a change to any one
+  file rebuilds the whole pool (a few megabytes); the material table and
+  the frame's instances are made per scene.  (As built on 2026-11-08 it
+  was a vertex and an index buffer per file, wrapped per scene in a
+  WryMesh, since deleted);
 - the cutout glyphs (assets.png, straight, kernel mips);
 - each symbol atlas, finished: the texture with its opcode labels stamped
   and its mips generated, the field texture, and the stroke widths, keyed

@@ -234,10 +234,11 @@ struct WryNumberGlyph {
     simd_float4 _si_coordinate[5];
     
     // Every mesh's geometry (render/mesh_pool.hpp), shared with later
-    // scenes; the meshes below are ids into it.  Each mesh's maps, and
-    // the frame's instances, are this scene's
+    // scenes; the meshes below are ids into it.  The material table
+    // (one material per mesh, the mesh's id) and the frame's instances
+    // are this scene's
     WryMeshPool* _meshPool;
-    std::vector<WryMeshTextures> _meshTextures;
+    WryMaterialTable* _meshMaterials;
     wry::MeshDrawList _meshDraws;
     int _truck_mesh;
     int _mine_mesh;
@@ -469,14 +470,6 @@ struct WryNumberGlyph {
         // device objects up to the first texture
         std::optional<wry::LoadTimer> pipelinesTimer(std::in_place, "  pipelines and device state");
                 
-        auto newBufferWithArray = [&](auto& a) {
-            void* bytes = a.data();
-            size_t length = a.size() * sizeof(typename std::decay_t<decltype(a)>::value_type);
-            id<MTLBuffer> buffer = [_ctx.device newBufferWithBytes:bytes length:length options:MTLStorageModeShared];
-            assert(buffer);
-            return buffer;
-        };
-        
         _model = model_;
         // The host owns the shared device + 2D-services context; we borrow it
         // and build our world-specific resources against it below.
@@ -780,8 +773,9 @@ struct WryNumberGlyph {
             // it, and the path tracer's image depends on it).  The pool is
             // written once, here, and only read by draws after, so every
             // scene shares one (the render context's assetCache), keyed by
-            // every file's modification time; each mesh's maps and the
-            // frame's instances are this scene's.
+            // every file's modification time; the material table and the
+            // frame's instances are this scene's.  Each mesh has one
+            // material, numbered as the mesh.
             struct Source { int* id; const char* file; };
             const Source sources[] = {
                 {&_furnace_mesh, "furnace.obj"},
@@ -793,11 +787,11 @@ struct WryNumberGlyph {
                 {&_ship_hold_mesh, "ship_hold.obj"},
                 {&_ship_stern_mesh, "ship_stern.obj"},
             };
-            wry::LoadTimer timer("mesh pool");
+            std::optional<wry::LoadTimer> poolTimer(std::in_place, "mesh pool");
             NSMutableString* key = [NSMutableString stringWithString:@"mesh pool"];
             for (const Source& source : sources) {
                 NSString* stem = [NSString stringWithUTF8String:std::filesystem::path(source.file).stem().c_str()];
-                [key appendFormat:@"|%@", [_ctx assetKeyForResource:stem ofType:@"obj" recipe:@"mesh/vertexified"]];
+                [key appendFormat:@"|%@", [_ctx assetKeyForResource:stem ofType:@"obj" recipe:@"mesh/material per mesh"]];
             }
             _meshPool = _ctx.assetCache[key];
             if (!_meshPool) {
@@ -814,18 +808,20 @@ struct WryNumberGlyph {
                         mesh = wry::from_obj(source.file);
                         mesh->MeshVertexify();
                     }
-                    (void) data.add_unindexed(mesh->hack_MeshVertex.data(), mesh->hack_MeshVertex.size());
+                    (void) data.add_unindexed(mesh->hack_MeshVertex.data(), mesh->hack_MeshVertex.size(),
+                                              (std::uint32_t)data.meshes.size());
                 }
                 _meshPool = [[WryMeshPool alloc] initWithDevice:_ctx.device data:data];
                 _ctx.assetCache[key] = _meshPool;
             }
+            poolTimer.reset();
             int next = 0;
             for (const Source& source : sources)
                 *source.id = next++;
             assert((size_t)next == [_meshPool meshes].size());
 
-            // The maps a mesh starts with: white, fully metallic (the
-            // white texture's blue channel), rough, flat
+            // The maps a mesh's material starts with: white, fully metallic
+            // (the white texture's blue channel), rough, flat
             WryMeshTextures plain;
             plain.emissive = _black;
             plain.albedo = _white;
@@ -833,7 +829,7 @@ struct WryNumberGlyph {
             plain.normal = _blue;
             plain.roughness = _darkgray;
             plain.occlusion = _white;
-            _meshTextures.assign([_meshPool meshes].size(), plain);
+            std::vector<WryMeshTextures> materials([_meshPool meshes].size(), plain);
             _meshDraws.reset([_meshPool meshes].size());
 
             {
@@ -842,15 +838,15 @@ struct WryNumberGlyph {
                                                                withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
                 // painted wood: a dielectric
                 for (int m : {_ship_prow_mesh, _ship_hold_mesh, _ship_stern_mesh}) {
-                    _meshTextures[m].albedo = palette;
-                    _meshTextures[m].metallic = _black;
+                    materials[m].albedo = palette;
+                    materials[m].metallic = _black;
                 }
             }
             // loose stuff is a matte dielectric: roughness 1 (the white
             // texture's green channel) and metallic 0 (black's blue)
-            _meshTextures[_sandbox_mesh].roughness = _white;
-            _meshTextures[_sandbox_mesh].metallic = _black;
-            _meshTextures[_sandbox_mesh].albedo = [_ctx newMipmappedTextureFromResource:@"sandbox_photo"
+            materials[_sandbox_mesh].roughness = _white;
+            materials[_sandbox_mesh].metallic = _black;
+            materials[_sandbox_mesh].albedo = [_ctx newMipmappedTextureFromResource:@"sandbox_photo"
                                                                                  ofType:@"png"
                                                                         withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
 
@@ -860,15 +856,16 @@ struct WryNumberGlyph {
             // occlusion are non-color data, so they load linear (not sRGB).
             // The test-pattern albedo makes UV orientation and scale problems
             // visible; swap for a real paint texture when one exists.
-            _meshTextures[_container_mesh].albedo = [_ctx newMipmappedTextureFromResource:@"testpattern"
+            materials[_container_mesh].albedo = [_ctx newMipmappedTextureFromResource:@"testpattern"
                                                                                    ofType:@"png"
                                                                           withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
-            _meshTextures[_container_mesh].normal = [_ctx newMipmappedTextureFromResource:@"Container20_Normal"
+            materials[_container_mesh].normal = [_ctx newMipmappedTextureFromResource:@"Container20_Normal"
                                                                                    ofType:@"png"
                                                                           withPixelFormat:MTLPixelFormatRGBA8Unorm];
-            _meshTextures[_container_mesh].occlusion = [_ctx newMipmappedTextureFromResource:@"Container20_AO"
-                                                                                      ofType:@"png"
-                                                                             withPixelFormat:MTLPixelFormatRGBA8Unorm];
+            materials[_container_mesh].occlusion = [_ctx newMipmappedTextureFromResource:@"Container20_AO"
+                                                                                  ofType:@"png"
+                                                                         withPixelFormat:MTLPixelFormatRGBA8Unorm];
+            _meshMaterials = [[WryMaterialTable alloc] initWithDevice:_ctx.device materials:materials];
         }
                     
         {
@@ -2991,7 +2988,7 @@ struct WryNumberGlyph {
 
         // Draw the 3D entities (each no-ops on zero instances)
 
-        [_meshPool encode:mesh_draws textures:_meshTextures.data() encoder:render_command_encoder];
+        [_meshPool encode:mesh_draws materials:_meshMaterials encoder:render_command_encoder];
         
         // TODO: add an irradiance buffer from the light
         //
@@ -3222,7 +3219,7 @@ struct WryNumberGlyph {
 
                 }
 
-                [_meshPool encode:mesh_draws textures:_meshTextures.data() encoder:encoder];
+                [_meshPool encode:mesh_draws materials:_meshMaterials encoder:encoder];
 
 
                 // Image decals: the digits printed on the number tiles,
@@ -3548,7 +3545,7 @@ struct WryNumberGlyph {
     frame.strings = &strings;
     frame.mesh_pool = _meshPool;
     frame.mesh_draws = &_meshDraws;
-    frame.mesh_textures = _meshTextures.data();
+    frame.mesh_materials = _meshMaterials;
     frame.board = board;
     frame.kinds = &kinds;
     frame.field = _symbolField;

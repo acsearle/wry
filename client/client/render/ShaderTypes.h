@@ -28,6 +28,7 @@ enum AAPLBufferIndex {
     AAPLBufferIndexVertices,
     AAPLBufferIndexIndices,
     AAPLBufferIndexInstanced,
+    AAPLBufferIndexMaterials,
 };
 
 // [[color(index)]] attachment
@@ -160,6 +161,26 @@ struct MeshUniforms {
     simd_float4 ibl_scale;
     matrix_float3x3 ibl_transform;
     
+};
+
+// A mesh material (docs/meshes.md): its maps, held by handle, so a
+// shader picks a material by index from a table of these in a buffer and
+// no draw binds a texture.  On the CPU a handle is the texture's
+// gpuResourceID (WryMaterialTable writes them; the textures must be made
+// known to each encoder that reads the table, which it also does).  A
+// mesh vertex names its material in coordinate.z.
+#ifdef __METAL_VERSION__
+#define WRY_TEXTURE_HANDLE texture2d<half>
+#else
+#define WRY_TEXTURE_HANDLE uint64_t
+#endif
+struct MeshMaterial {
+    WRY_TEXTURE_HANDLE albedo;      // rgb: base colour; a: coverage (below half is cut out)
+    WRY_TEXTURE_HANDLE normal;      // tangent space, +Y up
+    WRY_TEXTURE_HANDLE metallic;    // b
+    WRY_TEXTURE_HANDLE roughness;   // g
+    WRY_TEXTURE_HANDLE emissive;    // rgb
+    WRY_TEXTURE_HANDLE occlusion;   // r
 };
 
 struct MeshInstanced {

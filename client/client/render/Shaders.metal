@@ -761,6 +761,9 @@ namespace deferred {
         // MeshInstanced::albedo: a linear tint multiplying the albedo
         // texture (white for an untinted instance)
         half4 tint [[flat]];
+        // The vertex's material (MeshVertex::coordinate.z), an index
+        // into the material table
+        uint material [[flat]];
     };
     
     // This is the g-buffer
@@ -818,6 +821,7 @@ namespace deferred {
         
         out.coordinate = in.coordinate;
         out.tint = half4(instance.albedo);
+        out.material = uint(in.coordinate.z);
         
         float4 position_world = instance.model_transform * in.position;
         out.tangent_world   = instance.inverse_transpose_model_transform * in.tangent;
@@ -885,25 +889,23 @@ namespace deferred {
         
     }
 
+    // The pool's meshes: the maps are the vertex's material's, read from
+    // the material table
     [[fragment]] FragmentFunctionOutput
     fragment_function(VertexFunctionOutput in [[stage_in]],
                                bool front_facing [[front_facing]], //:todo: for debugging
                                constant MeshUniforms& uniforms  [[ buffer(AAPLBufferIndexUniforms) ]],
-                               texture2d<half> emissiveTexture [[texture(AAPLTextureIndexEmissive) ]],
-                               texture2d<half> albedoTexture [[texture(AAPLTextureIndexAlbedo) ]],
-                               texture2d<half> metallicTexture [[texture(AAPLTextureIndexMetallic)]],
-                               texture2d<half> normalTexture [[texture(AAPLTextureIndexNormal)]],
-                               texture2d<half> roughnessTexture [[texture(AAPLTextureIndexRoughness)]],
-                               texture2d<half> occlusionTexture [[texture(AAPLTextureIndexOcclusion)]])
+                               const device MeshMaterial* materials [[buffer(AAPLBufferIndexMaterials)]])
     {
         constexpr sampler trilinearSampler(mag_filter::linear,
                                            min_filter::linear,
                                            mip_filter::linear,
                                            s_address::repeat,
                                            t_address::repeat);
-        return fragment_body(in, front_facing, uniforms, emissiveTexture, albedoTexture,
-                             metallicTexture, normalTexture, roughnessTexture,
-                             occlusionTexture, trilinearSampler);
+        MeshMaterial material = materials[in.material];
+        return fragment_body(in, front_facing, uniforms, material.emissive, material.albedo,
+                             material.metallic, material.normal, material.roughness,
+                             material.occlusion, trilinearSampler);
     }
 
     // The world-map quad: one texel per tile, so magnification shows the
@@ -934,6 +936,7 @@ namespace deferred {
     struct ShadowVertexFunctionOutput {
         float4 clipSpacePosition [[position]];
         float4 coordinate;
+        uint material [[flat]];
     };
         
     [[vertex]] ShadowVertexFunctionOutput
@@ -947,6 +950,7 @@ namespace deferred {
         MeshVertex in = vertexArray[vertex_id];
         MeshInstanced instance = instancedArray[instance_id];
         out.coordinate = in.coordinate;
+        out.material = uint(in.coordinate.z);
         float4 worldSpacePosition = instance.model_transform * in.position;
         out.clipSpacePosition = uniforms.light_viewprojection_transform * worldSpacePosition;
         return out;
@@ -955,7 +959,7 @@ namespace deferred {
     
     [[fragment]] void
     shadow_fragment_function(ShadowVertexFunctionOutput in [[stage_in]],
-                             texture2d<half> albedoTexture [[texture(AAPLTextureIndexAlbedo) ]])
+                             const device MeshMaterial* materials [[buffer(AAPLBufferIndexMaterials)]])
     
     {
         constexpr sampler trilinearSampler(mag_filter::linear,
@@ -964,7 +968,7 @@ namespace deferred {
                                            s_address::repeat,
                                            t_address::repeat);
         
-        half4 albedoSample = albedoTexture.sample(trilinearSampler, in.coordinate.xy);
+        half4 albedoSample = materials[in.material].albedo.sample(trilinearSampler, in.coordinate.xy);
         
         if (albedoSample.a < 0.5f)
             discard_fragment();

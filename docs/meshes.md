@@ -1,7 +1,7 @@
 # Meshes: one pool, glTF, bindless materials
 
-Status: IN PROGRESS on branch `meshes` (started 2026-11-22).  Stages 0 and
-1 are built; 2 to 5 are planned.  This file is the plan, the decisions and
+Status: IN PROGRESS on branch `meshes` (started 2026-11-22).  Stages 0 to
+2 are built; 3 to 5 are planned.  This file is the plan, the decisions and
 the log; docs/todo.md and docs/done.md point here.
 
 ## Why
@@ -89,12 +89,34 @@ frame.
    the pool; the pool is cached for the process.  The path tracer builds
    its BVHs from the pool and reads the pool's vertex and index buffers
    in place (its own vertex copy is gone).  `WryMesh` is deleted.
-   Check: all reference frames identical to main's.
-   Still as before: six textures bound per mesh per pass, the path
-   tracer's eight texture slots (meshes past the eighth would shade with
-   the eighth's maps), OBJ loading, unshared 80-byte vertices.
-2. **Bindless material table**, shared by the raster and the path tracer.
-   Check: identical frames.
+   Check: all reference frames identical to main's.  Reviewed (four
+   lenses, each finding re-verified); see "Review log" below.
+   Still as before after this stage: six textures bound per mesh per
+   pass, the path tracer's eight texture slots, OBJ loading.
+2. **Bindless material table.**  DONE 2026-11-22.  `MeshMaterial`
+   (ShaderTypes.h) is six texture handles; `WryMaterialTable`
+   (WryMeshPool.h) writes each texture's `gpuResourceID` into a plain
+   buffer of them, keeps the textures alive, and declares them to each
+   encoder that reads the table (`useResources`; shaders reach them
+   through the buffer, so Metal cannot see the use otherwise).  A shader
+   takes the table as `const device MeshMaterial* materials
+   [[buffer(n)]]` and samples `materials[i].albedo` directly: no texture
+   array, no index indirection.  A vertex names its material in
+   `MeshVertex::coordinate.z` (set by `MeshPoolData::add`; one material
+   per mesh for now), passed flat to the fragment; the path tracer reads
+   it from a hit triangle's first vertex.  The mesh G-buffer and shadow
+   fragment functions take the table; a pass binds the vertex, instance
+   and material buffers once and nothing between draws.  The path
+   tracer's eight slots and 48 texture bindings (`WRY_PT_MAX_MESHES`) are
+   gone.  A table shorter than the pool's vertices name is refused by
+   both renderers (nothing drawn, logged once) rather than read past its
+   end.
+   Check: all reference frames identical to main's; a run under Metal's
+   API and shader validation (MTL_DEBUG_LAYER=1, MTL_SHADER_VALIDATION=1,
+   error mode nslog) reports only redundant-binding warnings, fewer than
+   main (the per-mesh texture binds are gone).
+   Still as before: OBJ loading, unshared 80-byte vertices, six separate
+   maps per material, the world-map quad's classic texture bindings.
 3. **glTF loader**, new assets, the Python generators writing glTF,
    `io/Wavefront.*` deleted.  Check: path-trace comparison (tangent frames
    and welded vertices change the frames slightly).
@@ -115,3 +137,29 @@ frame.
   is not a pool mesh.
 - `MeshInstanced.metallic`, `.roughness` and `.emissive` are read by no
   shader.
+- Requires argument buffers tier 2 (`WryMaterialTable` aborts without):
+  every Apple silicon GPU has it.  On another backend the same shape is
+  a descriptor-indexed texture array plus an index per material.
+- Metal's validation layer in assert mode stops at a fault that predates
+  this work (`mip::downsample_kernel` uses 59904 bytes of threadgroup
+  memory; the limit is 32768), so validated runs here use
+  `MTL_DEBUG_LAYER_ERROR_MODE=nslog`.  Recorded in todo.md.
+
+## Review log
+
+Each stage is reviewed from a frozen worktree by four critics (correctness;
+Metal state and lifetime; the path tracer; build variants, tests and docs),
+and each finding is then re-traced by a second agent told to refute it.
+Only what survives is acted on.
+
+- **Stage 1** (3717b42), 2026-11-22: no correctness, lifetime or
+  Release-only defect found.  Kept, all minor, fixed with stage 2:
+  docs/async_loading.md and render/docs/metal4_migration.md still
+  described per-file mesh buffers and WryMesh; the "mesh pool" load timer
+  also covered the material texture loads; a dead lambda
+  (newBufferWithArray) in the scene's init; the mesh_pool test did not
+  cover a mesh without triangles, vertices that are not whole triangles,
+  or the base-instance arithmetic (now `MeshDrawList::runs`, a plain
+  function, tested).  Refuted: "a changed mesh file strands the old pool
+  in the cache and re-parses all eight" (true, and decision 10; the cache
+  never evicts by design, decisions_2026-11-08.md item 15).

@@ -10,6 +10,7 @@
 - Surprising there was no undo (which would be, write back the prior state of last write?)
 
 ## Hazards found 2026-11-12
+- Found 2026-11-22 (predates the mesh work; same on main): under Metal API validation (MTL_DEBUG_LAYER=1) `mip::downsample_kernel` fails `total used threadgroupMemoryLength(59904) must be <= 32768`, which aborts a validated run at the first New Game / load unless MTL_DEBUG_LAYER_ERROR_MODE=nslog.  The kernel is over Metal's threadgroup-memory limit; it happens to work on the M1 Max
 - Transport: a kicked connection's reader can still queue a few Messages after the kick (a recv already past its readiness completes; transport.cpp kick_connection).  Decide whether consumers should drop messages from a kicked connection (check `kicked` in events(), or a stop check after recv)
 - Driven runs still write into the real ~/Desktop/assets/saves unless given `--saves DIR` (built 2026-11-22; see done.md): wry_smoke.py, wry_net_smoke.py and wry_mcp.py do not pass it yet, and a windowed session's background suite still uses the real directory
 - ~21 stale .savetmp.* files in assets/saves from June/July crashes: harmless (never listed), could be swept at startup

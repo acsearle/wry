@@ -7,6 +7,7 @@ Notes on finished todo items, moved here from docs/todo.md so that todo.md holds
 ### Ideas (were "For consideration")
 - Ideas from constref@youtube's Vulkan tutorials: glTF, one global mesh buffer, bindless textures, one draw for all meshes.
   - DONE 2026-11-22 (stage 1 of docs/meshes.md): every mesh's vertices and indices live in one pool (render/mesh_pool.{hpp,cpp}, render/WryMeshPool.{h,mm}), drawn as one instanced draw per mesh per pass from a per-frame draw list; the path tracer reads the same buffers (its vertex copy is gone); WryMesh is deleted.  All reference frames (raster, path-traced, map, wireframe, a second scene in one process) are identical to main's.  OPEN (todo.md, meshes.md): stages 2 to 5
+  - DONE 2026-11-22 (stage 2): materials are a table of texture handles in a buffer (ShaderTypes.h MeshMaterial, WryMaterialTable), indexed by a per-vertex material id; no draw binds a texture, and the path tracer's eight texture slots are gone.  All reference frames identical to main's; clean under Metal API and shader validation.  OPEN: stages 3 to 5
 
 ### Hazards
 - Tests and every offscreen/GUI session wrote into the real ~/Desktop/assets/saves, and the session logs keep only the newest ten, so scripted runs rotated real logs out.

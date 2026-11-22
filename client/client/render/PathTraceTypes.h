@@ -27,10 +27,6 @@
 #define WRY_PT_VIEW_NORMAL 9        // the first hit's shading normal, n * 0.5 + 0.5
 #define WRY_PT_VIEW_ERROR 10        // the beauty's standard error per channel (resolve only)
 
-// Meshes the tracer can shade with their own maps (WryWorldScene has
-// eight); it intersects every mesh of the pool
-#define WRY_PT_MAX_MESHES 8
-
 // A grid cell's item: a symbol slab's index, or with this bit a mesh
 // instance's; with WRY_PT_ITEM_OFFSCREEN the item lies beyond what the
 // raster passes would have drawn (it is in the margin), so the primary
@@ -51,6 +47,7 @@ enum WryPathTraceBufferIndex {
     WryPathTraceBufferTriangles,        // WryPathTraceTriangle, every mesh's
     WryPathTraceBufferVertices,         // MeshVertex: the mesh pool's
     WryPathTraceBufferIndices,          // uint: the mesh pool's, absolute into the vertices
+    WryPathTraceBufferMaterials,        // MeshMaterial: the material table
     WryPathTraceBufferCellStart,        // uint per grid cell, and one more: its items' range
     WryPathTraceBufferCellItems,        // uint per item (WRY_PT_ITEM_*)
     WryPathTraceBufferCellZ,            // float2 per grid cell: its items' z range
@@ -65,13 +62,7 @@ enum WryPathTraceTextureIndex {
     WryPathTraceTextureGlyphs,          // the print decals' image
     WryPathTraceTextureDecalFont,       // the string decals' image
     WryPathTraceTextureEnvironment,     // the equirectangular sky
-    // then WRY_PT_MAX_MESHES each of the meshes' maps
-    WryPathTraceTextureMeshAlbedo,
-    WryPathTraceTextureMeshNormal = WryPathTraceTextureMeshAlbedo + WRY_PT_MAX_MESHES,
-    WryPathTraceTextureMeshRoughness = WryPathTraceTextureMeshNormal + WRY_PT_MAX_MESHES,
-    WryPathTraceTextureMeshMetallic = WryPathTraceTextureMeshRoughness + WRY_PT_MAX_MESHES,
-    WryPathTraceTextureMeshEmissive = WryPathTraceTextureMeshMetallic + WRY_PT_MAX_MESHES,
-    WryPathTraceTextureMeshOcclusion = WryPathTraceTextureMeshEmissive + WRY_PT_MAX_MESHES,
+    // the meshes' maps are the material table's (WryPathTraceBufferMaterials)
 };
 
 typedef struct {
@@ -107,7 +98,7 @@ typedef struct {
     matrix_float4x4 inverse_model_transform;
     matrix_float4x4 inverse_transpose_model_transform;  // as MeshInstanced has it (the raster transforms T, B, N by it)
     simd_float4 tint;                                   // MeshInstanced::albedo
-    unsigned int mesh;                                  // WryPathTraceMesh index, and its maps' slot
+    unsigned int mesh;                                  // WryPathTraceMesh index
     unsigned int _padding[3];
 } WryPathTraceMeshInstance;
 

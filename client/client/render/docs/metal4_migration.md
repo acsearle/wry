@@ -77,6 +77,12 @@ with the analysis above regardless (not filed as of 2026-07-25).
 
 ## Inventory (2026-07-25 -- re-grep before starting, numbers will drift)
 
+Note 2026-11-22 (docs/meshes.md): WryMesh is gone. Meshes draw from one
+WryMeshPool with a material table of texture handles in a buffer, so the
+per-mesh setFragmentTexture sites below no longer exist, and the mesh
+fragment functions now take a buffer of MeshMaterial (an argument buffer:
+Shaders.metal did need that edit).
+
 - Bind sites: 30 setFragmentTexture, 16 setVertexBuffer, 15 setVertexBytes,
   6 setFragmentBytes, 1 setFragmentBuffer; 2 setMeshBuffer + 1 setMeshBytes
   (dormant drawBezier: mesh-shader reference); 15 setRenderPipelineState,
@@ -127,9 +133,9 @@ House style: build as a standalone brute-force-tested primitive first
 ### Stage 3: WorldScene command path (one session, the big one)
 Four pass descriptors converted; explicit barriers between passes (linear
 graph: upload -> shadow -> G-buffer -> lighting -> present) via
-barrierAfterQueueStages: or per-pair MTLFence; WryMesh binding conversion;
+barrierAfterQueueStages: or per-pair MTLFence; WryMeshPool binding conversion;
 the setFragmentTexture/setVertexBuffer sites become argument-table writes;
-WryMesh addCompletedHandler -> MTL4CommitOptions feedback handler, which also
+addCompletedHandler -> MTL4CommitOptions feedback handler, which also
 gates allocator rotation (2-3 allocators). MainMenuScene rides along.
 Verify here: argument-table rebind-between-draws capture semantics against
 the header note (rewrite slot / draw / rewrite / draw is the intended
@@ -144,7 +150,9 @@ when it is revived.
 
 ### Stage 5: residency sweep (half session)
 Register every allocation at creation: WorldScene textures, map textures,
-terrain atlases, SpriteAtlas, WryMesh buffers, the arena. One global
+terrain atlases, SpriteAtlas, the WryMeshPool's two buffers, the material
+table's buffer and textures (WryMaterialTable declares them per encoder today
+with useResources; a residency set replaces that), the arena. One global
 MTLResidencySet attached to the queue. Then run under Metal Diagnostics:
 non-resident accesses fault with the resource named, making the diagnostics
 layer the completeness checker.

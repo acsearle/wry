@@ -74,10 +74,8 @@ namespace {
     id<MTLBuffer> _nodes;
     id<MTLBuffer> _triangles;
 
-    // Defaults for maps a mesh lacks
+    // Stands in for the decal font when there are no string decals
     id<MTLTexture> _white;
-    id<MTLTexture> _black;
-    id<MTLTexture> _flatNormal;
 
     id<MTLTexture> _environment;
     std::string _environmentName;
@@ -113,8 +111,6 @@ namespace {
             return t;
         };
         _white = solid(255, 255, 255, MTLPixelFormatRGBA8Unorm);
-        _black = solid(0, 0, 0, MTLPixelFormatRGBA8Unorm);
-        _flatNormal = solid(128, 128, 255, MTLPixelFormatRGBA8Unorm);
     }
     return self;
 }
@@ -287,7 +283,11 @@ namespace {
         items.push_back(it);
     }
     std::vector<WryPathTraceMeshInstance> instances;
-    const std::size_t mesh_count = std::min(_meshTable.size(), frame.mesh_draws->batches.size());
+    // A material table too short for the pool's vertices would be read
+    // past its end: no meshes then (the raster refuses the same way)
+    const bool materials_cover = frame.mesh_materials.count >= frame.mesh_pool.materialCount;
+    const std::size_t mesh_count = materials_cover
+        ? std::min(_meshTable.size(), frame.mesh_draws->batches.size()) : 0;
     for (std::size_t k = 0; k != mesh_count; ++k) {
         if (!_meshTable[k].node_count)
             continue;
@@ -412,13 +412,10 @@ namespace {
         key = wry::path_trace_hash(key, grid.items.data(), grid.items.size() * sizeof(std::uint32_t));
         for (id t : {(id)frame.field, (id)frame.symbol_atlas, (id)frame.glyphs, (id)frame.decal_font, (id)environment})
             key = hash_pointer(key, t);
+        // The pool and the material table never change once made, so
+        // their identities stand for their contents
         key = hash_pointer(key, frame.mesh_pool);
-        for (std::size_t k = 0; k != std::min<std::size_t>(_meshTable.size(), WRY_PT_MAX_MESHES); ++k) {
-            const WryMeshTextures& maps = frame.mesh_textures[k];
-            for (id t : {(id)maps.albedo, (id)maps.normal, (id)maps.roughness,
-                         (id)maps.metallic, (id)maps.emissive, (id)maps.occlusion})
-                key = hash_pointer(key, t);
-        }
+        key = hash_pointer(key, frame.mesh_materials);
     }
     const std::size_t pixels = (std::size_t)frame.viewport.x * (std::size_t)frame.viewport.y;
     if (!_accumulator || !simd_equal(_accumulatorSize, frame.viewport)) {
@@ -529,6 +526,7 @@ namespace {
     [compute setBuffer:_triangles offset:0 atIndex:WryPathTraceBufferTriangles];
     [compute setBuffer:frame.mesh_pool.vertexBuffer offset:0 atIndex:WryPathTraceBufferVertices];
     [compute setBuffer:frame.mesh_pool.indexBuffer offset:0 atIndex:WryPathTraceBufferIndices];
+    [frame.mesh_materials useWithComputeEncoder:compute atIndex:WryPathTraceBufferMaterials];
     bind(cell_start, WryPathTraceBufferCellStart);
     bind(cell_items, WryPathTraceBufferCellItems);
     bind(cell_z, WryPathTraceBufferCellZ);
@@ -540,17 +538,6 @@ namespace {
     [compute setTexture:frame.glyphs atIndex:WryPathTraceTextureGlyphs];
     [compute setTexture:(frame.decal_font ? frame.decal_font : _white) atIndex:WryPathTraceTextureDecalFont];
     [compute setTexture:environment atIndex:WryPathTraceTextureEnvironment];
-    for (std::size_t k = 0; k != WRY_PT_MAX_MESHES; ++k) {
-        // Slots past the pool's meshes read the defaults
-        const WryMeshTextures maps = (k < _meshTable.size()) ? frame.mesh_textures[k] : WryMeshTextures{};
-        auto or_else = [](id<MTLTexture> t, id<MTLTexture> fallback) { return t ? t : fallback; };
-        [compute setTexture:or_else(maps.albedo, _white) atIndex:WryPathTraceTextureMeshAlbedo + k];
-        [compute setTexture:or_else(maps.normal, _flatNormal) atIndex:WryPathTraceTextureMeshNormal + k];
-        [compute setTexture:or_else(maps.roughness, _white) atIndex:WryPathTraceTextureMeshRoughness + k];
-        [compute setTexture:or_else(maps.metallic, _black) atIndex:WryPathTraceTextureMeshMetallic + k];
-        [compute setTexture:or_else(maps.emissive, _black) atIndex:WryPathTraceTextureMeshEmissive + k];
-        [compute setTexture:or_else(maps.occlusion, _white) atIndex:WryPathTraceTextureMeshOcclusion + k];
-    }
     // Groups as wide as a SIMD group and as tall as the kernel allows
     const NSUInteger w = _kernel.threadExecutionWidth;
     const NSUInteger h = std::max<NSUInteger>(_kernel.maxTotalThreadsPerThreadgroup / w, 1);
