@@ -103,7 +103,7 @@ Rendering, the look and the visual UI, parked by antony 2026-11-22 while the wor
 - WryWorldScene _mapTexture[2] double buffer: the same hazard as the SpriteAtlas::commit one (fixed 2026-11-08; see done.md), NOT fixed: replaceRegion into the back texture is safe only because map builds are >= 1 s apart, not by a GPU edge (stamp the texture with the arena's frame value when sampled and defer the upload until signaledValue reaches it).  Also: if SpriteAtlas::release is ever called, the freed region needs the same stamp before reuse
 
 ### Ideas (were "For consideration")
-- Ideas from constref@youtube's Vulkan tutorials.  Vendor tinyglTF and stb\_image.  Replaces use of Wavefront for meshes.  Adapt to tinyglTF PBR conventions, minor changes to deferred rendrerer.  Load submeshes into a single global mesh buffer.  Use bindless textures.  Allows single draw call for all meshes, at least per render pass.  Load tglTF in parallel if that helps.
+- Meshes: one pool, glTF, bindless materials (constref@youtube's Vulkan tutorials, adapted): IN PROGRESS on branch `meshes`; plan, decisions and what is left in [meshes.md](meshes.md) (stages 2 to 5: bindless material table, the glTF loader and new assets, glTF material features, a mesh catalog)
 - Consider adding variable fonts/optical weights.  Consider round-stroke-end font for SDF compatibility.  Consider stb\_font (vector at all?) and freetype (variable at all?) vs our font thing.  Optical weights may be expressible as SDF threshold, but design weight's won't be.
 - Consider if the symbol glyphs belong in a font.
 - wry2 contains a somewhat successful decal shadow experiment for rounded cubes

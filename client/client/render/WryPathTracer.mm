@@ -17,7 +17,7 @@
 #include <cstring>
 #include <memory>
 
-#import "WryMesh.h"
+#import "WryMeshPool.h"
 #import "WryRenderContext.h"
 #include "path_trace_bvh.hpp"
 #include "path_trace_grid.hpp"
@@ -63,15 +63,16 @@ namespace {
     id<MTLComputePipelineState> _kernel;
     id<MTLRenderPipelineState> _resolve;
 
-    // Every mesh's BVH, triangles and vertices, concatenated; built once
-    // for the meshes' vertex buffers (they never change)
-    id<MTLBuffer> _meshVertexSources[WRY_PT_MAX_MESHES];
-    WryPathTraceMesh _meshTable[WRY_PT_MAX_MESHES];
-    simd_float3 _meshLo[WRY_PT_MAX_MESHES];
-    simd_float3 _meshHi[WRY_PT_MAX_MESHES];
+    // Every mesh's BVH and triangles, concatenated; built once for a
+    // mesh pool (its buffers never change), whose vertices and indices
+    // the kernel reads in place
+    WryMeshPool* _meshSource;
+    std::vector<WryPathTraceMesh> _meshTable;
+    std::vector<simd_float3> _meshLo;
+    std::vector<simd_float3> _meshHi;
+    id<MTLBuffer> _meshes;
     id<MTLBuffer> _nodes;
     id<MTLBuffer> _triangles;
-    id<MTLBuffer> _vertices;
 
     // Defaults for maps a mesh lacks
     id<MTLTexture> _white;
@@ -146,41 +147,36 @@ namespace {
     _resolve = [_ctx newRenderPipelineStateWithDescriptor:descriptor];
 }
 
-// The meshes' BVHs, once per set of vertex buffers
+// The meshes' BVHs, once per pool
 - (void)makeMeshes:(const wry::PathTraceFrame&)frame {
-    bool same = _nodes != nil;
-    for (int k = 0; k != WRY_PT_MAX_MESHES; ++k)
-        same = same && _meshVertexSources[k] == frame.meshes[k].vertexBuffer;
-    if (same)
+    WryMeshPool* pool = frame.mesh_pool;
+    if (_nodes && (_meshSource == pool))
         return;
+    _meshSource = pool;
+    const std::vector<wry::PoolMesh>& meshes = [pool meshes];
+    const MeshVertex* v = (const MeshVertex*)pool.vertexBuffer.contents;
+    const unsigned int* index = (const unsigned int*)pool.indexBuffer.contents;
     std::vector<WryPathTraceNode> nodes;
     std::vector<WryPathTraceTriangle> triangles;
-    std::vector<MeshVertex> vertices;
-    for (int k = 0; k != WRY_PT_MAX_MESHES; ++k) {
-        id<MTLBuffer> source = frame.meshes[k].vertexBuffer;
-        _meshVertexSources[k] = source;
+    _meshTable.assign(meshes.size(), WryPathTraceMesh{});
+    _meshLo.assign(meshes.size(), simd_make_float3(0.0f, 0.0f, 0.0f));
+    _meshHi.assign(meshes.size(), simd_make_float3(0.0f, 0.0f, 0.0f));
+    for (std::size_t k = 0; k != meshes.size(); ++k) {
+        const wry::PoolMesh& source = meshes[k];
         WryPathTraceMesh& m = _meshTable[k];
-        m = WryPathTraceMesh{};
-        _meshLo[k] = simd_make_float3(0.0f, 0.0f, 0.0f);
-        _meshHi[k] = _meshLo[k];
-        if (!source)
-            continue;
-        // Unshared vertices, three per triangle (io/Wavefront.cpp): the
-        // strip index buffer only joins them, so it is not needed
-        const MeshVertex* v = (const MeshVertex*)source.contents;
-        const std::size_t count = source.length / sizeof(MeshVertex);
-        const std::size_t triangle_count = count / 3;
+        // The pool's indices are in range of its vertices (MeshPoolData::add)
+        const std::size_t triangle_count = source.index_count / 3;
         std::vector<simd_float4> positions(3 * triangle_count);
         for (std::size_t i = 0; i != positions.size(); ++i)
-            positions[i] = v[i].position;
+            positions[i] = v[index[source.index_offset + i]].position;
         wry::PathTraceBVH bvh = wry::build_path_trace_bvh(positions.data(), triangle_count);
         // The kernel's traversal stack holds 32 (it needs the depth + 1)
         if (wry::path_trace_bvh_depth(bvh) > 31)
-            NSLog(@"path trace: mesh %d's BVH is %d deep; PathTrace.metal mesh_intersect's stack of 32 drops subtrees",
+            NSLog(@"path trace: mesh %zu's BVH is %d deep; PathTrace.metal mesh_intersect's stack of 32 drops subtrees",
                   k, wry::path_trace_bvh_depth(bvh));
         m.node_offset = (unsigned)nodes.size();
         m.triangle_offset = (unsigned)triangles.size();
-        m.vertex_offset = (unsigned)vertices.size();
+        m.index_offset = source.index_offset;
         m.node_count = (unsigned)bvh.nodes.size();
         if (!bvh.nodes.empty()) {
             const WryPathTraceNode& root = bvh.nodes[0];
@@ -189,7 +185,6 @@ namespace {
         }
         nodes.insert(nodes.end(), bvh.nodes.begin(), bvh.nodes.end());
         triangles.insert(triangles.end(), bvh.triangles.begin(), bvh.triangles.end());
-        vertices.insert(vertices.end(), v, v + 3 * triangle_count);
     }
     auto buffer = [&](const void* bytes, std::size_t length) {
         // Metal refuses empty buffers
@@ -198,12 +193,12 @@ namespace {
             return [_ctx.device newBufferWithBytes:zero length:sizeof(zero) options:MTLResourceStorageModeShared];
         return [_ctx.device newBufferWithBytes:bytes length:length options:MTLResourceStorageModeShared];
     };
+    _meshes = buffer(_meshTable.data(), _meshTable.size() * sizeof(WryPathTraceMesh));
     _nodes = buffer(nodes.data(), nodes.size() * sizeof(WryPathTraceNode));
     _triangles = buffer(triangles.data(), triangles.size() * sizeof(WryPathTraceTriangle));
-    _vertices = buffer(vertices.data(), vertices.size() * sizeof(MeshVertex));
+    _meshes.label = @"Path trace meshes";
     _nodes.label = @"Path trace BVH nodes";
     _triangles.label = @"Path trace triangles";
-    _vertices.label = @"Path trace vertices";
 }
 
 - (id<MTLTexture>)environmentNamed:(const std::string&)name {
@@ -292,12 +287,13 @@ namespace {
         items.push_back(it);
     }
     std::vector<WryPathTraceMeshInstance> instances;
-    for (int k = 0; k != WRY_PT_MAX_MESHES; ++k) {
-        WryMesh* mesh = frame.meshes[k];
-        if (!mesh || !_meshTable[k].node_count)
+    const std::size_t mesh_count = std::min(_meshTable.size(), frame.mesh_draws->batches.size());
+    for (std::size_t k = 0; k != mesh_count; ++k) {
+        if (!_meshTable[k].node_count)
             continue;
-        const MeshInstanced* in = [mesh instances];
-        for (unsigned j = 0; j != mesh.instanceCount; ++j) {
+        const wry::MeshDrawList::Batch& batch = frame.mesh_draws->batches[k];
+        const std::vector<MeshInstanced>& in = batch.instances;
+        for (std::size_t j = 0; j != in.size(); ++j) {
             WryPathTraceMeshInstance m = {};
             m.model_transform = in[j].model_transform;
             m.inverse_model_transform = simd_inverse(in[j].model_transform);
@@ -306,8 +302,7 @@ namespace {
             m.mesh = (unsigned)k;
             Item it;
             wry::transform_box(m.model_transform, _meshLo[k], _meshHi[k], it.lo, it.hi);
-            const std::vector<bool>& onscreen = *frame.mesh_onscreen[k];
-            bool on = j < onscreen.size() ? (bool)onscreen[j] : true;
+            bool on = j < batch.onscreen.size() ? (bool)batch.onscreen[j] : true;
             it.code = (std::uint32_t)instances.size() | WRY_PT_ITEM_MESH | (on ? 0u : WRY_PT_ITEM_OFFSCREEN);
             items.push_back(it);
             instances.push_back(m);
@@ -417,10 +412,11 @@ namespace {
         key = wry::path_trace_hash(key, grid.items.data(), grid.items.size() * sizeof(std::uint32_t));
         for (id t : {(id)frame.field, (id)frame.symbol_atlas, (id)frame.glyphs, (id)frame.decal_font, (id)environment})
             key = hash_pointer(key, t);
-        for (int k = 0; k != WRY_PT_MAX_MESHES; ++k) {
-            WryMesh* mesh = frame.meshes[k];
-            for (id t : {(id)mesh.albedoTexture, (id)mesh.normalTexture, (id)mesh.roughnessTexture,
-                         (id)mesh.metallicTexture, (id)mesh.emissiveTexture, (id)mesh.occlusionTexture})
+        key = hash_pointer(key, frame.mesh_pool);
+        for (std::size_t k = 0; k != std::min<std::size_t>(_meshTable.size(), WRY_PT_MAX_MESHES); ++k) {
+            const WryMeshTextures& maps = frame.mesh_textures[k];
+            for (id t : {(id)maps.albedo, (id)maps.normal, (id)maps.roughness,
+                         (id)maps.metallic, (id)maps.emissive, (id)maps.occlusion})
                 key = hash_pointer(key, t);
         }
     }
@@ -528,10 +524,11 @@ namespace {
     bind(symbol_slice, WryPathTraceBufferSymbols);
     bind(decal_slice, WryPathTraceBufferDecals);
     bind(instance_slice, WryPathTraceBufferMeshInstances);
-    [compute setBytes:_meshTable length:sizeof(_meshTable) atIndex:WryPathTraceBufferMeshes];
+    [compute setBuffer:_meshes offset:0 atIndex:WryPathTraceBufferMeshes];
     [compute setBuffer:_nodes offset:0 atIndex:WryPathTraceBufferNodes];
     [compute setBuffer:_triangles offset:0 atIndex:WryPathTraceBufferTriangles];
-    [compute setBuffer:_vertices offset:0 atIndex:WryPathTraceBufferVertices];
+    [compute setBuffer:frame.mesh_pool.vertexBuffer offset:0 atIndex:WryPathTraceBufferVertices];
+    [compute setBuffer:frame.mesh_pool.indexBuffer offset:0 atIndex:WryPathTraceBufferIndices];
     bind(cell_start, WryPathTraceBufferCellStart);
     bind(cell_items, WryPathTraceBufferCellItems);
     bind(cell_z, WryPathTraceBufferCellZ);
@@ -543,15 +540,16 @@ namespace {
     [compute setTexture:frame.glyphs atIndex:WryPathTraceTextureGlyphs];
     [compute setTexture:(frame.decal_font ? frame.decal_font : _white) atIndex:WryPathTraceTextureDecalFont];
     [compute setTexture:environment atIndex:WryPathTraceTextureEnvironment];
-    for (int k = 0; k != WRY_PT_MAX_MESHES; ++k) {
-        WryMesh* mesh = frame.meshes[k];
+    for (std::size_t k = 0; k != WRY_PT_MAX_MESHES; ++k) {
+        // Slots past the pool's meshes read the defaults
+        const WryMeshTextures maps = (k < _meshTable.size()) ? frame.mesh_textures[k] : WryMeshTextures{};
         auto or_else = [](id<MTLTexture> t, id<MTLTexture> fallback) { return t ? t : fallback; };
-        [compute setTexture:or_else(mesh.albedoTexture, _white) atIndex:WryPathTraceTextureMeshAlbedo + k];
-        [compute setTexture:or_else(mesh.normalTexture, _flatNormal) atIndex:WryPathTraceTextureMeshNormal + k];
-        [compute setTexture:or_else(mesh.roughnessTexture, _white) atIndex:WryPathTraceTextureMeshRoughness + k];
-        [compute setTexture:or_else(mesh.metallicTexture, _black) atIndex:WryPathTraceTextureMeshMetallic + k];
-        [compute setTexture:or_else(mesh.emissiveTexture, _black) atIndex:WryPathTraceTextureMeshEmissive + k];
-        [compute setTexture:or_else(mesh.occlusionTexture, _white) atIndex:WryPathTraceTextureMeshOcclusion + k];
+        [compute setTexture:or_else(maps.albedo, _white) atIndex:WryPathTraceTextureMeshAlbedo + k];
+        [compute setTexture:or_else(maps.normal, _flatNormal) atIndex:WryPathTraceTextureMeshNormal + k];
+        [compute setTexture:or_else(maps.roughness, _white) atIndex:WryPathTraceTextureMeshRoughness + k];
+        [compute setTexture:or_else(maps.metallic, _black) atIndex:WryPathTraceTextureMeshMetallic + k];
+        [compute setTexture:or_else(maps.emissive, _black) atIndex:WryPathTraceTextureMeshEmissive + k];
+        [compute setTexture:or_else(maps.occlusion, _white) atIndex:WryPathTraceTextureMeshOcclusion + k];
     }
     // Groups as wide as a SIMD group and as tall as the kernel allows
     const NSUInteger w = _kernel.threadExecutionWidth;

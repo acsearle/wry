@@ -21,7 +21,7 @@
 #include <sqlite3.h>
 
 #include "load_timing.hpp"
-#include "WryMesh.h"
+#import "WryMeshPool.h"
 #include "WryPathTracer.h"
 #include "WryRenderContext.h"
 #include "WryWorldScene.h"
@@ -149,7 +149,6 @@ struct WryNumberGlyph {
     id<MTLTexture> _decalFontTexture;
     std::array<std::string, wry::SymbolSDF::kCells * wry::SymbolSDF::kCells> _cellCaption;
     std::array<bool, wry::SymbolSDF::kCells * wry::SymbolSDF::kCells> _cellCaptionLight;   // white ink (the dark matter tiles)
-    WryMesh* _hackmesh;
 
     // The symbol field beside the atlas (symbol_sdf.hpp), its per-cell
     // stroke widths, and the slab pipelines that march it in the G-buffer
@@ -234,23 +233,29 @@ struct WryNumberGlyph {
     simd_float4 _point_coordinate;
     simd_float4 _si_coordinate[5];
     
-    WryMesh* _truck_mesh;
-    WryMesh* _mine_mesh;
-    WryMesh* _furnace_mesh;
+    // Every mesh's geometry (render/mesh_pool.hpp), shared with later
+    // scenes; the meshes below are ids into it.  Each mesh's maps, and
+    // the frame's instances, are this scene's
+    WryMeshPool* _meshPool;
+    std::vector<WryMeshTextures> _meshTextures;
+    wry::MeshDrawList _meshDraws;
+    int _truck_mesh;
+    int _mine_mesh;
+    int _furnace_mesh;
     // The visualization of MATTER_SHIPPING_CONTAINER
-    WryMesh* _container_mesh;
+    int _container_mesh;
     // The terrain matters (MATTER_WATER .. MATTER_LIMESTONE) are a dark
     // tile captioned with the kind (atlas row 2, by name from assets.json)
     // carrying a pile of it: sand art in an invisible cube, poured in
     // light grey layers (assets sandbox.obj + sandbox_layers.png,
     // tools/sandbox_gen.py), tinted presentation().matter_color
-    WryMesh* _sandbox_mesh;
+    int _sandbox_mesh;
     // The Ship (spawner.hpp): a bulk carrier assembled from a kit of
     // one-cell modules, prow + four holds + stern (assets ship_*.obj,
     // ship_palette.png, tools/ship_gen.py), authored prow +x
-    WryMesh* _ship_prow_mesh;
-    WryMesh* _ship_hold_mesh;
-    WryMesh* _ship_stern_mesh;
+    int _ship_prow_mesh;
+    int _ship_hold_mesh;
+    int _ship_stern_mesh;
     std::array<simd_float4, std::size(wry::MATTER_NAMES)> _matter_coordinate;
     std::array<bool, std::size(wry::MATTER_NAMES)> _matter_has_coordinate;
 
@@ -712,7 +717,6 @@ struct WryNumberGlyph {
             // The symbol atlas and its field are loaded by
             // -loadSymbolAtlasNamed: below, once the opcode table exists
             pipelinesTimer.reset();
-            _hackmesh = [[WryMesh alloc] init];
             // Constant-colour material inputs, shared with later scenes
             // (never written)
             _black = [_ctx sharedTextureFromResource:@"black" ofType:@"png" withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
@@ -772,70 +776,83 @@ struct WryNumberGlyph {
         }
         
         {
-            auto f = [&](WryMesh *__strong& p, std::filesystem::path v) {
-                wry::LoadTimer timer("mesh ", v.c_str());
-                // The vertex and index buffers are written once, here, and
-                // only read by draws after, so every scene shares one pair
-                // per file (the render context's assetCache); the instances
-                // and textures are the WryMesh's, made fresh per scene
-                NSString* stem = [NSString stringWithUTF8String:v.stem().c_str()];
-                NSString* key = [_ctx assetKeyForResource:stem ofType:@"obj" recipe:@"mesh/vertexified"];
-                NSArray<id<MTLBuffer>>* buffers = _ctx.assetCache[key];
-                if (!buffers) {
-                    // Preloaded (parsed and vertexified on the pool), or now
-                    std::optional<wry::mesh::mesh> preloaded;
-                    if (wry::AssetPreload* preload = _ctx.assetPreload) {
-                        wry::LoadTimer timer("  take preloaded ", v.c_str());
-                        preloaded = preload->take_mesh(v);
-                    }
-                    if (!preloaded) {
-                        wry::LoadTimer timer("  from_obj and MeshVertexify ", v.c_str());
-                        preloaded = wry::from_obj(v);
-                        preloaded->MeshVertexify();
-                    }
-                    wry::mesh::mesh& m = *preloaded;
-                    buffers = @[newBufferWithArray(m.hack_MeshVertex), newBufferWithArray(m.hack_triangle_strip)];
-                    _ctx.assetCache[key] = buffers;
-                }
-
-                p = [[WryMesh alloc] init];
-                p.vertexBuffer = buffers[0];
-                p.indexBuffer = buffers[1];
-                
-                p.emissiveTexture = _black;
-                p.albedoTexture = _white; // [_ctx newTextureFromResource:@"PaintedMetal009_1K-PNG_Color" ofType:@"png"];
-                p.metallicTexture = _white; // [_ctx newTextureFromResource:@"PaintedMetal009_1K-PNG_Metalness" ofType:@"png"];
-                p.normalTexture = _blue; // [_ctx newTextureFromResource:@"PaintedMetal009_1K-PNG_NormalGL" ofType:@"png" withPixelFormat:MTLPixelFormatRGBA8Unorm];
-                p.roughnessTexture = _darkgray; // [_ctx newTextureFromResource:@"PaintedMetal009_1K-PNG_Roughness" ofType:@"png"];;
-                p.occlusionTexture = _white;
-                p.instanceCount = 0;
+            // The meshes, in the pool's order (the raster passes draw in
+            // it, and the path tracer's image depends on it).  The pool is
+            // written once, here, and only read by draws after, so every
+            // scene shares one (the render context's assetCache), keyed by
+            // every file's modification time; each mesh's maps and the
+            // frame's instances are this scene's.
+            struct Source { int* id; const char* file; };
+            const Source sources[] = {
+                {&_furnace_mesh, "furnace.obj"},
+                {&_mine_mesh, "mine.obj"},
+                {&_truck_mesh, "truck2.obj"},
+                {&_container_mesh, "Container20_Proxy.obj"},
+                {&_sandbox_mesh, "sandbox.obj"},
+                {&_ship_prow_mesh, "ship_prow.obj"},
+                {&_ship_hold_mesh, "ship_hold.obj"},
+                {&_ship_stern_mesh, "ship_stern.obj"},
             };
+            wry::LoadTimer timer("mesh pool");
+            NSMutableString* key = [NSMutableString stringWithString:@"mesh pool"];
+            for (const Source& source : sources) {
+                NSString* stem = [NSString stringWithUTF8String:std::filesystem::path(source.file).stem().c_str()];
+                [key appendFormat:@"|%@", [_ctx assetKeyForResource:stem ofType:@"obj" recipe:@"mesh/vertexified"]];
+            }
+            _meshPool = _ctx.assetCache[key];
+            if (!_meshPool) {
+                wry::MeshPoolData data;
+                for (const Source& source : sources) {
+                    // Preloaded (parsed on the pool), or now
+                    std::optional<wry::mesh::mesh> mesh;
+                    if (wry::AssetPreload* preload = _ctx.assetPreload) {
+                        wry::LoadTimer timer("  take preloaded ", source.file);
+                        mesh = preload->take_mesh(source.file);
+                    }
+                    if (!mesh) {
+                        wry::LoadTimer timer("  from_obj and MeshVertexify ", source.file);
+                        mesh = wry::from_obj(source.file);
+                        mesh->MeshVertexify();
+                    }
+                    (void) data.add_unindexed(mesh->hack_MeshVertex.data(), mesh->hack_MeshVertex.size());
+                }
+                _meshPool = [[WryMeshPool alloc] initWithDevice:_ctx.device data:data];
+                _ctx.assetCache[key] = _meshPool;
+            }
+            int next = 0;
+            for (const Source& source : sources)
+                *source.id = next++;
+            assert((size_t)next == [_meshPool meshes].size());
 
-            f(_furnace_mesh, "furnace.obj");
-            f(_mine_mesh, "mine.obj");
-            f(_truck_mesh, "truck2.obj");
-            f(_sandbox_mesh, "sandbox.obj");
+            // The maps a mesh starts with: white, fully metallic (the
+            // white texture's blue channel), rough, flat
+            WryMeshTextures plain;
+            plain.emissive = _black;
+            plain.albedo = _white;
+            plain.metallic = _white;
+            plain.normal = _blue;
+            plain.roughness = _darkgray;
+            plain.occlusion = _white;
+            _meshTextures.assign([_meshPool meshes].size(), plain);
+            _meshDraws.reset([_meshPool meshes].size());
+
             {
                 id<MTLTexture> palette = [_ctx newMipmappedTextureFromResource:@"ship_palette"
                                                                         ofType:@"png"
                                                                withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
-                f(_ship_prow_mesh, "ship_prow.obj");
-                f(_ship_hold_mesh, "ship_hold.obj");
-                f(_ship_stern_mesh, "ship_stern.obj");
-                // painted wood: a dielectric (f's default is fully
-                // metallic, the white texture's blue channel)
-                for (WryMesh* m : {_ship_prow_mesh, _ship_hold_mesh, _ship_stern_mesh}) {
-                    m.albedoTexture = palette;
-                    m.metallicTexture = _black;
+                // painted wood: a dielectric
+                for (int m : {_ship_prow_mesh, _ship_hold_mesh, _ship_stern_mesh}) {
+                    _meshTextures[m].albedo = palette;
+                    _meshTextures[m].metallic = _black;
                 }
             }
             // loose stuff is a matte dielectric: roughness 1 (the white
             // texture's green channel) and metallic 0 (black's blue)
-            _sandbox_mesh.roughnessTexture = _white;
-            _sandbox_mesh.metallicTexture = _black;
-            _sandbox_mesh.albedoTexture = [_ctx newMipmappedTextureFromResource:@"sandbox_photo"
-                                                                         ofType:@"png"
-                                                                withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
+            _meshTextures[_sandbox_mesh].roughness = _white;
+            _meshTextures[_sandbox_mesh].metallic = _black;
+            _meshTextures[_sandbox_mesh].albedo = [_ctx newMipmappedTextureFromResource:@"sandbox_photo"
+                                                                                 ofType:@"png"
+                                                                        withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
 
             // Baked-detail workflow: the render mesh is the 12-triangle box
             // proxy; the corrugation and door geometry live in the normal and
@@ -843,16 +860,15 @@ struct WryNumberGlyph {
             // occlusion are non-color data, so they load linear (not sRGB).
             // The test-pattern albedo makes UV orientation and scale problems
             // visible; swap for a real paint texture when one exists.
-            f(_container_mesh, "Container20_Proxy.obj");
-            _container_mesh.albedoTexture = [_ctx newMipmappedTextureFromResource:@"testpattern"
-                                                                           ofType:@"png"
-                                                                  withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
-            _container_mesh.normalTexture = [_ctx newMipmappedTextureFromResource:@"Container20_Normal"
-                                                                           ofType:@"png"
-                                                                  withPixelFormat:MTLPixelFormatRGBA8Unorm];
-            _container_mesh.occlusionTexture = [_ctx newMipmappedTextureFromResource:@"Container20_AO"
-                                                                              ofType:@"png"
-                                                                     withPixelFormat:MTLPixelFormatRGBA8Unorm];
+            _meshTextures[_container_mesh].albedo = [_ctx newMipmappedTextureFromResource:@"testpattern"
+                                                                                   ofType:@"png"
+                                                                          withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
+            _meshTextures[_container_mesh].normal = [_ctx newMipmappedTextureFromResource:@"Container20_Normal"
+                                                                                   ofType:@"png"
+                                                                          withPixelFormat:MTLPixelFormatRGBA8Unorm];
+            _meshTextures[_container_mesh].occlusion = [_ctx newMipmappedTextureFromResource:@"Container20_AO"
+                                                                                      ofType:@"png"
+                                                                             withPixelFormat:MTLPixelFormatRGBA8Unorm];
         }
                     
         {
@@ -2126,29 +2142,14 @@ struct WryNumberGlyph {
     std::vector<WryDecalInstance> prints;   // image decals: the digits on number tiles
     std::vector<WryDecalInstance> strings;  // image decals from the decal font (_decalFontTexture)
     std::vector<uint8_t> board_kinds;       // the board's kind map (terrain_kinds' bytes)
-    // The meshes, in the path tracer's slots, and whether the raster would
-    // have drawn each instance
-    WryMesh* const meshes[WRY_PT_MAX_MESHES] = {
-        _furnace_mesh, _mine_mesh, _truck_mesh, _container_mesh,
-        _sandbox_mesh, _ship_prow_mesh, _ship_hold_mesh, _ship_stern_mesh,
-    };
-    std::vector<bool> mesh_onscreen[WRY_PT_MAX_MESHES];
+    // The frame's mesh instances, with whether the raster would have
+    // drawn each
     // What is being emitted lies in view (the path tracer's margin: not)
     bool emitting_onscreen = true;
-    auto add_mesh_instance = [&](WryMesh* mesh, MeshInstanced const& instance) {
-        [mesh addInstance:instance];
-        for (int k = 0; k != WRY_PT_MAX_MESHES; ++k)
-            if (meshes[k] == mesh)
-                mesh_onscreen[k].push_back(emitting_onscreen);
+    _meshDraws.reset([_meshPool meshes].size());
+    auto add_mesh_instance = [&](int mesh, MeshInstanced const& instance) {
+        _meshDraws.add(mesh, instance, emitting_onscreen);
     };
-    _furnace_mesh.instanceCount = 0;
-    _mine_mesh.instanceCount = 0;
-    _truck_mesh.instanceCount = 0;
-    _container_mesh.instanceCount = 0;
-    _sandbox_mesh.instanceCount = 0;
-    _ship_prow_mesh.instanceCount = 0;
-    _ship_hold_mesh.instanceCount = 0;
-    _ship_stern_mesh.instanceCount = 0;
     // raid model for data
 
     if (show_map) {
@@ -2453,7 +2454,7 @@ struct WryNumberGlyph {
         auto emit_pile = [&](simd_float4 base, wry::Term value) {
             const size_t m = (size_t)value.as_matter();
             auto A = simd_matrix_translate(base) * simd_matrix_scale(pile_scale);
-            MeshInstanced pile;
+            MeshInstanced pile = {};
             pile.model_transform = A;
             pile.inverse_transpose_model_transform = inverse(transpose(A));
             // assets/matter.json, else MATTER_COLOR_SRGB (presentation.hpp)
@@ -2483,7 +2484,7 @@ struct WryNumberGlyph {
             auto A = simd_matrix_translate(base);
             A = A * simd_matrix_rotate(yaw, make<float3>(0.0, 0.0, -1.0));
             A = A * simd_matrix_scale(container_mesh_scale);
-            MeshInstanced m;
+            MeshInstanced m = {};
             m.model_transform = A;
             m.inverse_transpose_model_transform = inverse(transpose(A));
             m.albedo = make<float4>(1.0, 1.0, 1.0, 1.0);
@@ -2674,11 +2675,11 @@ struct WryNumberGlyph {
                     simd_float4 location = make<float4>(_model->render_position(c), 0.0f, 1.0f);
                     auto A = simd_matrix_translate(location)
                         * simd_matrix_rotate(yaw, make<float3>(0.0, 0.0, -1.0));
-                    MeshInstanced m;
+                    MeshInstanced m = {};
                     m.model_transform = A;
                     m.inverse_transpose_model_transform = inverse(transpose(A));
                     m.albedo = make<float4>(1.0, 1.0, 1.0, 1.0);
-                    WryMesh* mesh = (k == 0) ? _ship_prow_mesh
+                    int mesh = (k == 0) ? _ship_prow_mesh
                         : (k == wry::Ship::SHIP_LENGTH - 1) ? _ship_stern_mesh
                         : _ship_hold_mesh;
                     add_mesh_instance(mesh, m);
@@ -2691,7 +2692,7 @@ struct WryNumberGlyph {
                 simd_float4 location = make<float4>(_model->render_position(p->_location) + make<float2>(0.0f, 1.0f), 0.0f, 1.0f);
                 auto A = simd_matrix_translate(location) * simd_matrix_scale(0.5f);
 
-                WryMesh* s = nil;
+                int s = -1;
                 
                 if (auto r = dynamic_cast<const Source*>(q)) {
                     s = _mine_mesh;
@@ -2699,9 +2700,9 @@ struct WryNumberGlyph {
                     s = _furnace_mesh;
                 }
                 
-                if (s) {
+                if (s >= 0) {
                     // now make the instance
-                    MeshInstanced m;
+                    MeshInstanced m = {};
                     m.model_transform = A;
                     m.inverse_transpose_model_transform = inverse(transpose(A));
                     m.albedo = make<float4>(1.0, 1.0, 1.0, 1.0);
@@ -2921,11 +2922,12 @@ struct WryNumberGlyph {
                                 symbolOnscreen:symbol_onscreen
                                         prints:prints
                                        strings:strings
-                                        meshes:meshes
-                                  meshOnscreen:mesh_onscreen
                                          board:board
                                          kinds:board_kinds];
     } else {
+
+    // The frame's mesh instances, once in the arena for both passes
+    const WryMeshDraws mesh_draws = [_meshPool prepare:_meshDraws arena:_ctx.arena];
 
     // Render a shadow map for a directional light source at infinity
     //
@@ -2989,14 +2991,7 @@ struct WryNumberGlyph {
 
         // Draw the 3D entities (each no-ops on zero instances)
 
-        [_furnace_mesh drawWithRenderCommandEncoder:render_command_encoder arena:_ctx.arena];
-        [_mine_mesh drawWithRenderCommandEncoder:render_command_encoder arena:_ctx.arena];
-        [_truck_mesh drawWithRenderCommandEncoder:render_command_encoder arena:_ctx.arena];
-        [_container_mesh drawWithRenderCommandEncoder:render_command_encoder arena:_ctx.arena];
-        [_sandbox_mesh drawWithRenderCommandEncoder:render_command_encoder arena:_ctx.arena];
-        [_ship_prow_mesh drawWithRenderCommandEncoder:render_command_encoder arena:_ctx.arena];
-        [_ship_hold_mesh drawWithRenderCommandEncoder:render_command_encoder arena:_ctx.arena];
-        [_ship_stern_mesh drawWithRenderCommandEncoder:render_command_encoder arena:_ctx.arena];
+        [_meshPool encode:mesh_draws textures:_meshTextures.data() encoder:render_command_encoder];
         
         // TODO: add an irradiance buffer from the light
         //
@@ -3227,14 +3222,7 @@ struct WryNumberGlyph {
 
                 }
 
-                [_furnace_mesh drawWithRenderCommandEncoder:encoder arena:_ctx.arena];
-                [_mine_mesh drawWithRenderCommandEncoder:encoder arena:_ctx.arena];
-                [_truck_mesh drawWithRenderCommandEncoder:encoder arena:_ctx.arena];
-                [_container_mesh drawWithRenderCommandEncoder:encoder arena:_ctx.arena];
-                [_sandbox_mesh drawWithRenderCommandEncoder:encoder arena:_ctx.arena];
-                [_ship_prow_mesh drawWithRenderCommandEncoder:encoder arena:_ctx.arena];
-                [_ship_hold_mesh drawWithRenderCommandEncoder:encoder arena:_ctx.arena];
-                [_ship_stern_mesh drawWithRenderCommandEncoder:encoder arena:_ctx.arena];
+                [_meshPool encode:mesh_draws textures:_meshTextures.data() encoder:encoder];
 
 
                 // Image decals: the digits printed on the number tiles,
@@ -3526,8 +3514,6 @@ struct WryNumberGlyph {
                           symbolOnscreen:(const std::vector<bool>&)symbol_onscreen
                                   prints:(const std::vector<WryDecalInstance>&)prints
                                  strings:(const std::vector<WryDecalInstance>&)strings
-                                  meshes:(WryMesh* const*)meshes
-                            meshOnscreen:(const std::vector<bool>*)mesh_onscreen
                                    board:(const WryTerrainUniforms&)board
                                    kinds:(const std::vector<uint8_t>&)kinds
 {
@@ -3560,10 +3546,9 @@ struct WryNumberGlyph {
     frame.symbol_onscreen = &symbol_onscreen;
     frame.prints = &prints;
     frame.strings = &strings;
-    for (int k = 0; k != WRY_PT_MAX_MESHES; ++k) {
-        frame.meshes[k] = meshes[k];
-        frame.mesh_onscreen[k] = &mesh_onscreen[k];
-    }
+    frame.mesh_pool = _meshPool;
+    frame.mesh_draws = &_meshDraws;
+    frame.mesh_textures = _meshTextures.data();
     frame.board = board;
     frame.kinds = &kinds;
     frame.field = _symbolField;

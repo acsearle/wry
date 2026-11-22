@@ -22,10 +22,10 @@
 
 #include "ShaderTypes.h"
 #include "PathTraceTypes.h"
+#import "WryMeshPool.h"
 #include "world_state.hpp"
 
 @class WryRenderContext;
-@class WryMesh;
 
 namespace wry {
 
@@ -59,8 +59,12 @@ namespace wry {
         const std::vector<bool>* symbol_onscreen;
         const std::vector<WryDecalInstance>* prints;
         const std::vector<WryDecalInstance>* strings;
-        WryMesh* meshes[WRY_PT_MAX_MESHES];
-        const std::vector<bool>* mesh_onscreen[WRY_PT_MAX_MESHES];
+        // The meshes: the pool, the frame's instances by mesh, and each
+        // mesh's maps (an entry per pool mesh; the tracer shades the
+        // first WRY_PT_MAX_MESHES meshes with their own maps)
+        WryMeshPool* mesh_pool;
+        const MeshDrawList* mesh_draws;
+        const WryMeshTextures* mesh_textures;
         WryTerrainUniforms board;
         const std::vector<uint8_t>* kinds;
         // The images the surfaces read

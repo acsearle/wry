@@ -76,6 +76,7 @@ namespace path_trace {
         const device WryPathTraceNode* nodes;
         const device WryPathTraceTriangle* triangles;
         const device MeshVertex* vertices;
+        const device uint* indices;
         const device uint* cell_start;
         const device uint* cell_items;
         const device float2* cell_z;
@@ -465,8 +466,10 @@ namespace path_trace {
                                         t_address::repeat);
             WryPathTraceMeshInstance instance = s.instances[hit.index];
             WryPathTraceMesh mesh = s.meshes[instance.mesh];
-            uint base = mesh.vertex_offset + 3u * hit.triangle;
-            MeshVertex v0 = s.vertices[base], v1 = s.vertices[base + 1], v2 = s.vertices[base + 2];
+            uint base = mesh.index_offset + 3u * hit.triangle;
+            MeshVertex v0 = s.vertices[s.indices[base]];
+            MeshVertex v1 = s.vertices[s.indices[base + 1]];
+            MeshVertex v2 = s.vertices[s.indices[base + 2]];
             float b1 = hit.barycentric.x, b2 = hit.barycentric.y, b0 = 1.0f - b1 - b2;
             float2 uv = b0 * v0.coordinate.xy + b1 * v1.coordinate.xy + b2 * v2.coordinate.xy;
             float4x4 it = instance.inverse_transpose_model_transform;
@@ -474,7 +477,7 @@ namespace path_trace {
             float3 T = (it * (b0 * v0.tangent + b1 * v1.tangent + b2 * v2.tangent)).xyz;
             float3 B = (it * (b0 * v0.bitangent + b1 * v1.bitangent + b2 * v2.bitangent)).xyz;
             float3 N = (it * (b0 * v0.normal + b1 * v1.normal + b2 * v2.normal)).xyz;
-            // The face (OBJ counter-clockwise is the front), in the world
+            // The face (counter-clockwise is the front), in the world
             float3 e1 = v1.position.xyz - v0.position.xyz;
             float3 e2 = v2.position.xyz - v0.position.xyz;
             float3 face = cross(e1, e2);
@@ -679,6 +682,7 @@ namespace path_trace {
                       const device WryPathTraceNode* nodes [[buffer(WryPathTraceBufferNodes)]],
                       const device WryPathTraceTriangle* triangles [[buffer(WryPathTraceBufferTriangles)]],
                       const device MeshVertex* vertices [[buffer(WryPathTraceBufferVertices)]],
+                      const device uint* indices [[buffer(WryPathTraceBufferIndices)]],
                       const device uint* cell_start [[buffer(WryPathTraceBufferCellStart)]],
                       const device uint* cell_items [[buffer(WryPathTraceBufferCellItems)]],
                       const device float2* cell_z [[buffer(WryPathTraceBufferCellZ)]],
@@ -701,7 +705,7 @@ namespace path_trace {
         if (pixel.x >= (uint)u.viewport.x || pixel.y >= (uint)u.viewport.y)
             return;
 
-        Scene s = { &u, &board, kinds, symbols, decals, instances, meshes, nodes, triangles, vertices,
+        Scene s = { &u, &board, kinds, symbols, decals, instances, meshes, nodes, triangles, vertices, indices,
                     cell_start, cell_items, cell_z, decal_start, decal_items };
 
         const uint slot = 2u * (pixel.y * (uint)u.viewport.x + pixel.x);

@@ -130,7 +130,7 @@ culls them) and everything gathered only for the margin (below).
 ## 4. The scene and its acceleration
 
 The scene is the frame's own instance lists -- the symbol slabs, the print
-and string decals, every WryMesh's instances, the board's kind map and
+and string decals, the frame's mesh instances (MeshDrawList), the board's kind map and
 look -- gathered, in path-trace mode, over the view's cells widened by the
 margin (default 4 cells) for objects and by 32 cells for the board's kinds,
 so casters and reflectors a few units off screen exist.  Each slab and mesh
@@ -156,10 +156,12 @@ Nearly everything sits in one cell of the board's grid, so:
 - Decals are listed per cell in a second grid, prints then strings in
   raster order; at any hit, those of the hit's cell are applied in that
   order, so a print shows on its tile in reflections too.
-- Each mesh (OBJ) gets a BVH built once on the CPU (binned SAH,
-  `path_trace_bvh`), all meshes concatenated into one node, triangle and
-  vertex buffer; an instance is tested in object space without
-  renormalizing the direction, so its distances are the world's.
+- Each mesh of the pool (`render/mesh_pool.hpp`, docs/meshes.md) gets a
+  BVH built once on the CPU (binned SAH, `path_trace_bvh`), all meshes
+  concatenated into one node buffer and one triangle buffer; a hit's
+  attributes are read from the pool's own vertex and index buffers, the
+  ones the raster draws from.  An instance is tested in object space
+  without renormalizing the direction, so its distances are the world's.
 - A slab is tested with the raster's own `symbol_march`, in slab space;
   light and shadow rays get 512 march steps where the raster's 160 would
   leak grazing rays.  Secondary rays start 0.001 units (0.13 slab texels)

@@ -4,6 +4,10 @@ Notes on finished todo items, moved here from docs/todo.md so that todo.md holds
 
 ## Done 2026-11-22 (branch meshes)
 
+### Ideas (were "For consideration")
+- Ideas from constref@youtube's Vulkan tutorials: glTF, one global mesh buffer, bindless textures, one draw for all meshes.
+  - DONE 2026-11-22 (stage 1 of docs/meshes.md): every mesh's vertices and indices live in one pool (render/mesh_pool.{hpp,cpp}, render/WryMeshPool.{h,mm}), drawn as one instanced draw per mesh per pass from a per-frame draw list; the path tracer reads the same buffers (its vertex copy is gone); WryMesh is deleted.  All reference frames (raster, path-traced, map, wireframe, a second scene in one process) are identical to main's.  OPEN (todo.md, meshes.md): stages 2 to 5
+
 ### Hazards
 - Tests and every offscreen/GUI session wrote into the real ~/Desktop/assets/saves, and the session logs keep only the newest ten, so scripted runs rotated real logs out.
   - DONE 2026-11-22: `--saves DIR` (core/main.mm, io/save.{hpp,cpp} set_saves_directory) keeps saves and session logs in DIR; `--test-only` without it uses a fresh directory under the system's temporary one, removed at exit (the Debug suite passes there and leaves the real directory untouched).  `dump` now names a Ship (it printed "? (type tag ...)").  OPEN (todo.md): the smoke scripts and wry_mcp.py do not pass `--saves` yet

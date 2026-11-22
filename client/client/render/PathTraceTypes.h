@@ -27,7 +27,8 @@
 #define WRY_PT_VIEW_NORMAL 9        // the first hit's shading normal, n * 0.5 + 0.5
 #define WRY_PT_VIEW_ERROR 10        // the beauty's standard error per channel (resolve only)
 
-// Meshes the tracer can shade (WryWorldScene has eight)
+// Meshes the tracer can shade with their own maps (WryWorldScene has
+// eight); it intersects every mesh of the pool
 #define WRY_PT_MAX_MESHES 8
 
 // A grid cell's item: a symbol slab's index, or with this bit a mesh
@@ -48,7 +49,8 @@ enum WryPathTraceBufferIndex {
     WryPathTraceBufferMeshes,           // WryPathTraceMesh
     WryPathTraceBufferNodes,            // WryPathTraceNode, every mesh's
     WryPathTraceBufferTriangles,        // WryPathTraceTriangle, every mesh's
-    WryPathTraceBufferVertices,         // MeshVertex, every mesh's
+    WryPathTraceBufferVertices,         // MeshVertex: the mesh pool's
+    WryPathTraceBufferIndices,          // uint: the mesh pool's, absolute into the vertices
     WryPathTraceBufferCellStart,        // uint per grid cell, and one more: its items' range
     WryPathTraceBufferCellItems,        // uint per item (WRY_PT_ITEM_*)
     WryPathTraceBufferCellZ,            // float2 per grid cell: its items' z range
@@ -112,7 +114,7 @@ typedef struct {
 typedef struct {
     unsigned int node_offset;           // its root in the nodes buffer
     unsigned int triangle_offset;       // its first triangle
-    unsigned int vertex_offset;         // its first vertex: triangle k is vertices 3k, 3k + 1, 3k + 2 after it
+    unsigned int index_offset;          // its first index: triangle k's corners are the vertices at indices 3k, 3k + 1, 3k + 2 after it
     unsigned int node_count;            // 0: no triangles
 } WryPathTraceMesh;
 
