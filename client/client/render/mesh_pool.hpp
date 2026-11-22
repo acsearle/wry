@@ -4,13 +4,16 @@
 //
 //  Created by Antony Searle on 2026-11-22.
 //
-//  Every mesh's geometry in one vertex array and one index array
-//  (docs/meshes.md).  The raster passes draw a mesh as a range of the
-//  index array, instanced; the path tracer reads the same two arrays.
+//  Every mesh's geometry in one vertex array and one index array, and
+//  every mesh's materials in one table (docs/meshes.md).  The raster
+//  passes draw a mesh as a range of the index array, instanced; the path
+//  tracer reads the same arrays.  A vertex names its material, so a mesh
+//  of several materials is still one range and one draw.
 //
 //  MeshPoolData is the CPU side: plain arrays, built once (off the main
-//  thread if wanted: nothing here touches Metal) and then only read.
-//  WryMeshPool (WryMeshPool.h) holds the Metal buffers made from it.
+//  thread if wanted: nothing here touches Metal or decodes an image) and
+//  then only read.  WryMeshPool and WryMaterialTable (WryMeshPool.h) hold
+//  the Metal objects made from it.
 //
 //  MeshDrawList is one frame's instances, by mesh.
 //
@@ -20,9 +23,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <string>
 #include <vector>
 
 #include "ShaderTypes.h"
+#include "gltf.hpp"
 
 namespace wry {
 
@@ -39,38 +45,47 @@ namespace wry {
         // zero for a mesh with no triangles)
         simd_float3 lo = {};
         simd_float3 hi = {};
+        // Some triangle's material is double-sided: the mesh is drawn
+        // without back-face culling (its other materials' back faces are
+        // discarded per fragment)
+        bool double_sided = false;
     };
 
     struct MeshPoolData {
 
-        std::vector<MeshVertex> vertices;
+        std::vector<PoolVertex> vertices;
         std::vector<std::uint32_t> indices;
         std::vector<PoolMesh> meshes;
-        // One past the largest material any vertex names: the material
-        // table the pool is drawn with needs at least this many entries
-        std::uint32_t material_count = 0;
-
-        // The largest material a vertex can name (coordinate.z is a
-        // float: every integer up to here is exact in it)
-        static constexpr std::uint32_t MATERIAL_MAX = (1u << 24) - 1;
+        std::vector<std::string> names;             // by mesh: what find() looks for
+        // The table every vertex's material indexes, and the image files
+        // its materials name (an image index is into `images`; an image
+        // used by several meshes is here once)
+        std::vector<gltf::Material> materials;
+        std::vector<std::filesystem::path> images;
 
         // Append a mesh: its vertices, and its triangles as indices into
         // them (relative; made absolute here).  `index_count` is rounded
         // down to whole triangles, and a triangle with an index out of
         // range is dropped (a count comes back through `dropped`), so the
-        // pool's indices are always in range.  Every vertex is given
-        // `material` (written to its coordinate.z, where the shaders read
-        // it; clamped to MATERIAL_MAX).  Returns the mesh's id (its
-        // position in `meshes`).
-        int add(const MeshVertex* vertex_data, std::size_t vertex_count,
+        // pool's indices are always in range.  Each vertex's material is
+        // relative to `material_base` (an index into `materials`, which
+        // must already hold the mesh's materials); one that lands past
+        // the table is given `material_base`, so a vertex's material is
+        // in range whenever the table has an entry there.  Returns the
+        // mesh's id (its position in `meshes`).
+        int add(std::string name,
+                const PoolVertex* vertex_data, std::size_t vertex_count,
                 const std::uint32_t* index_data, std::size_t index_count,
-                std::uint32_t material,
+                std::uint32_t material_base,
                 std::size_t* dropped = nullptr);
 
-        // A mesh of unshared vertices, three per triangle in order (what
-        // io/Wavefront.cpp makes): the indices are 0, 1, 2, ...
-        int add_unindexed(const MeshVertex* vertex_data, std::size_t vertex_count,
-                          std::uint32_t material);
+        // Append a model as one mesh: its materials at the end of the
+        // table, its images merged into `images` (by path), then its
+        // vertices and indices.  Returns the mesh's id.
+        int add(std::string name, const gltf::Model& model);
+
+        // The id of the first mesh of that name, or -1
+        int find(const std::string& name) const;
 
     };
 
@@ -83,8 +98,8 @@ namespace wry {
 
     // One frame's mesh instances.  Each mesh's are kept in the order they
     // were added (the path tracer's image depends on the order); the
-    // onscreen flag marks what the raster passes draw (the rest lies in
-    // the path tracer's margin: it casts and reflects only).
+    // onscreen flag marks what the raster passes would draw (the rest
+    // lies in the path tracer's margin: it casts and reflects only).
     struct MeshDrawList {
 
         struct Batch {

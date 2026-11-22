@@ -7,7 +7,7 @@
 //  Decoding assets on the pool ahead of need (docs/async_loading.md).
 //
 //  The world scene's assets are CPU work, not disk work: PNG inflate and
-//  unfilter, alpha premultiplication, OBJ parsing, and the symbol field
+//  unfilter, alpha premultiplication, reading the meshes, and the symbol field
 //  (from its cache PNG, or built).  The Metal objects made from them are
 //  cheap.  So the host asks for the decodes as it starts, each a task on
 //  the pool, concurrent with each other and with the splash and the main
@@ -55,7 +55,7 @@
 
 #include "image.hpp"
 #include "matrix.hpp"
-#include "mesh.hpp"
+#include "gltf.hpp"
 #include "nursery.hpp"
 #include "symbol_sdf.hpp"
 
@@ -115,8 +115,8 @@ namespace wry {
         // A PNG decoded by from_png, premultiplied if asked, as
         // WryRenderContext's newTextureFromResource does
         void image(std::filesystem::path const& path, bool premultiplied);
-        // An OBJ by from_obj, then MeshVertexify'd
-        void mesh(std::filesystem::path const& path);
+        // A mesh file by gltf::load (io/gltf.hpp)
+        void model(std::filesystem::path const& path);
         // The symbol atlas at `path`, decoded, and its field by
         // symbol_sdf_for_atlas_parallel (from the cache beside it, read
         // concurrently with the decode; or, on a miss, built from that
@@ -134,7 +134,7 @@ namespace wry {
 
         // The decoded value, waiting for its task if it is still running
         std::optional<matrix<RGBA8Unorm_sRGB>> take_image(std::filesystem::path const& path, bool premultiplied);
-        std::optional<wry::mesh::mesh> take_mesh(std::filesystem::path const& path);
+        std::optional<gltf::Model> take_model(std::filesystem::path const& path);
         std::optional<SymbolAtlas> take_symbol_atlas(std::filesystem::path const& path);
 
         // Until every request not yet taken has finished, without taking
@@ -144,7 +144,7 @@ namespace wry {
 
         coroutine::Nursery* _scope;
         std::map<std::pair<std::string, bool>, std::shared_ptr<Slot<matrix<RGBA8Unorm_sRGB>>>> _images;
-        std::map<std::string, std::shared_ptr<Slot<wry::mesh::mesh>>> _meshes;
+        std::map<std::string, std::shared_ptr<Slot<gltf::Model>>> _models;
         std::map<std::string, std::shared_ptr<Slot<SymbolAtlas>>> _symbol_atlases;
 
     };

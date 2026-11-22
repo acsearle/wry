@@ -9,6 +9,8 @@
 
 #include <algorithm>
 
+#import "WryRenderContext.h"
+
 @implementation WryMeshPool {
     std::vector<wry::PoolMesh> _meshes;
 }
@@ -16,16 +18,19 @@
 - (instancetype)initWithDevice:(id<MTLDevice>)device data:(const wry::MeshPoolData&)data {
     if ((self = [super init])) {
         _meshes = data.meshes;
-        _materialCount = data.material_count;
+        std::uint32_t most = 0;
+        for (const PoolVertex& v : data.vertices)
+            most = std::max(most, v.material + 1);
+        _materialCount = most;
         // Metal refuses empty buffers
-        static const MeshVertex no_vertex = {};
+        static const PoolVertex no_vertex = {};
         static const unsigned int no_index[4] = {};
         auto buffer = [&](const void* bytes, NSUInteger length, const void* empty, NSUInteger empty_length) {
             return length
                 ? [device newBufferWithBytes:bytes length:length options:MTLResourceStorageModeShared]
                 : [device newBufferWithBytes:empty length:empty_length options:MTLResourceStorageModeShared];
         };
-        _vertexBuffer = buffer(data.vertices.data(), data.vertices.size() * sizeof(MeshVertex),
+        _vertexBuffer = buffer(data.vertices.data(), data.vertices.size() * sizeof(PoolVertex),
                                &no_vertex, sizeof(no_vertex));
         _indexBuffer = buffer(data.indices.data(), data.indices.size() * sizeof(unsigned int),
                               no_index, sizeof(no_index));
@@ -68,6 +73,7 @@
 
 - (void)encode:(const WryMeshDraws&)draws
      materials:(WryMaterialTable*)materials
+      cullMode:(MTLCullMode)cullMode
        encoder:(id<MTLRenderCommandEncoder>)encoder
 {
     if (draws.runs.empty())
@@ -87,8 +93,14 @@
                      atIndex:AAPLBufferIndexInstanced];
     [materials useWithRenderEncoder:encoder];
     [encoder setFrontFacingWinding:MTLWindingCounterClockwise];
+    MTLCullMode current = cullMode;
     for (const wry::MeshRun& run : draws.runs) {
         const wry::PoolMesh& mesh = _meshes[run.mesh];
+        const MTLCullMode wanted = mesh.double_sided ? MTLCullModeNone : cullMode;
+        if (wanted != current) {
+            [encoder setCullMode:wanted];
+            current = wanted;
+        }
         [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                             indexCount:mesh.index_count
                              indexType:MTLIndexTypeUInt32
@@ -98,6 +110,8 @@
                             baseVertex:0
                           baseInstance:run.base];
     }
+    if (current != cullMode)
+        [encoder setCullMode:cullMode];
     [encoder setFrontFacingWinding:MTLWindingClockwise];
 }
 
@@ -108,46 +122,64 @@
     // Every texture a handle names, once each: kept alive, and declared
     // to the encoders
     std::vector<id<MTLTexture>> _textures;
+    std::vector<bool> _doubleSided;
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device
-                     materials:(const std::vector<WryMeshTextures>&)materials
+                     materials:(const std::vector<WryMaterial>&)materials
 {
     if ((self = [super init])) {
         if (device.argumentBuffersSupport < MTLArgumentBuffersTier2) {
             NSLog(@"material table: this GPU lacks argument buffers tier 2");
             abort();
         }
-        auto solid = [&](uint8_t r, uint8_t g, uint8_t b) {
-            MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        // The neutral maps: white (a factor times one), and a normal of
+        // exactly (0, 0, 1) to within 2^-15 (8 bits cannot hold a half)
+        auto solid = [&](MTLPixelFormat format, const void* texel, NSUInteger bytes) {
+            MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                          width:1
                                                                                         height:1
                                                                                      mipmapped:NO];
             id<MTLTexture> t = [device newTextureWithDescriptor:d];
-            const uint8_t texel[4] = {r, g, b, 255};
-            [t replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:texel bytesPerRow:4];
+            [t replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:texel bytesPerRow:bytes];
             return t;
         };
-        id<MTLTexture> white = nil, black = nil, flat = nil;
+        id<MTLTexture> white = nil, flat = nil;
         auto handle = [&](id<MTLTexture> texture) -> uint64_t {
             if (std::find(_textures.begin(), _textures.end(), texture) == _textures.end())
                 _textures.push_back(texture);
             return texture.gpuResourceID._impl;
         };
-        auto or_white = [&](id<MTLTexture> t) { return handle(t ? t : (white ? white : (white = solid(255, 255, 255)))); };
-        auto or_black = [&](id<MTLTexture> t) { return handle(t ? t : (black ? black : (black = solid(0, 0, 0)))); };
-        auto or_flat = [&](id<MTLTexture> t) { return handle(t ? t : (flat ? flat : (flat = solid(128, 128, 255)))); };
+        auto or_white = [&](id<MTLTexture> t) {
+            if (!t && !white) {
+                const uint8_t texel[4] = {255, 255, 255, 255};
+                white = solid(MTLPixelFormatRGBA8Unorm, texel, 4);
+                white.label = @"Material neutral white";
+            }
+            return handle(t ? t : white);
+        };
+        auto or_flat = [&](id<MTLTexture> t) {
+            if (!t && !flat) {
+                const uint16_t texel[4] = {32768, 32768, 65535, 65535};
+                flat = solid(MTLPixelFormatRGBA16Unorm, texel, 8);
+                flat.label = @"Material neutral normal";
+            }
+            return handle(t ? t : flat);
+        };
         _count = materials.size();
+        _doubleSided.resize(materials.size());
         // Metal refuses empty buffers: at least one entry's room
         std::vector<MeshMaterial> table(std::max<std::size_t>(materials.size(), 1), MeshMaterial{});
         for (std::size_t i = 0; i != materials.size(); ++i) {
-            const WryMeshTextures& m = materials[i];
-            table[i].albedo = or_white(m.albedo);
+            const WryMaterial& m = materials[i];
+            table[i] = m.values;
+            table[i].base_color = or_white(m.base_color);
             table[i].normal = or_flat(m.normal);
-            table[i].metallic = or_black(m.metallic);
-            table[i].roughness = or_white(m.roughness);
-            table[i].emissive = or_black(m.emissive);
+            table[i].metallic_roughness = or_white(m.metallic_roughness);
             table[i].occlusion = or_white(m.occlusion);
+            table[i].emissive = or_white(m.emissive);
+            table[i]._reserved = 0;
+            _doubleSided[i] = (m.values.flags & WRY_MATERIAL_DOUBLE_SIDED) != 0;
         }
         _buffer = [device newBufferWithBytes:table.data()
                                       length:table.size() * sizeof(MeshMaterial)
@@ -155,6 +187,10 @@
         _buffer.label = @"Material table";
     }
     return self;
+}
+
+- (BOOL)isDoubleSided:(NSUInteger)material {
+    return (material < _doubleSided.size()) && _doubleSided[material];
 }
 
 - (void)useWithRenderEncoder:(id<MTLRenderCommandEncoder>)encoder {
@@ -170,6 +206,102 @@
     [encoder setBuffer:_buffer offset:0 atIndex:index];
     if (!_textures.empty())
         [encoder useResources:_textures.data() count:_textures.size() usage:MTLResourceUsageRead];
+}
+
+@end
+
+@implementation WryMeshLibrary {
+    std::vector<std::string> _names;
+}
+
+- (instancetype)initWithContext:(WryRenderContext*)context
+                           data:(const wry::MeshPoolData&)data
+                       warnings:(std::vector<std::string>*)warnings
+{
+    if ((self = [super init])) {
+        _names = data.names;
+        _pool = [[WryMeshPool alloc] initWithDevice:context.device data:data];
+        auto warn = [&](std::string text) {
+            if (warnings)
+                warnings->push_back(std::move(text));
+        };
+        // An image's texture, in the colour space its use wants (a file
+        // used both ways is two textures)
+        auto texture = [&](int image, bool srgb) -> id<MTLTexture> {
+            if ((image < 0) || ((std::size_t)image >= data.images.size()))
+                return nil;
+            const std::filesystem::path& path = data.images[(std::size_t)image];
+            std::string extension = path.extension().string();
+            std::transform(extension.begin(), extension.end(), extension.begin(),
+                           [](unsigned char c) { return (char)std::tolower(c); });
+            std::error_code ec;
+            if (extension != ".png") {
+                warn(path.string() + ": only PNG images are read; the material goes without");
+                return nil;
+            }
+            if (!std::filesystem::is_regular_file(path, ec)) {
+                warn(path.string() + ": no such image; the material goes without");
+                return nil;
+            }
+            // The loaders take a resource name: the path less its extension
+            std::filesystem::path stem = path;
+            stem.replace_extension();
+            return [context newMipmappedTextureFromResource:[NSString stringWithUTF8String:stem.c_str()]
+                                                     ofType:@"png"
+                                            withPixelFormat:(srgb ? MTLPixelFormatRGBA8Unorm_sRGB
+                                                                  : MTLPixelFormatRGBA8Unorm)];
+        };
+        std::vector<WryMaterial> materials(data.materials.size());
+        for (std::size_t i = 0; i != materials.size(); ++i) {
+            const wry::gltf::Material& in = data.materials[i];
+            WryMaterial& out = materials[i];
+            out.base_color = texture(in.base_color_image, true);
+            out.normal = texture(in.normal_image, false);
+            out.metallic_roughness = texture(in.metallic_roughness_image, false);
+            out.occlusion = texture(in.occlusion_image, false);
+            out.emissive = texture(in.emissive_image, true);
+            MeshMaterial& v = out.values;
+            v = MeshMaterial{};
+            v.base_color_factor = simd_make_float4(in.base_color_factor[0], in.base_color_factor[1],
+                                                   in.base_color_factor[2], in.base_color_factor[3]);
+            v.emissive_factor = simd_make_float4(in.emissive_factor[0] * in.emissive_strength,
+                                                 in.emissive_factor[1] * in.emissive_strength,
+                                                 in.emissive_factor[2] * in.emissive_strength, 0.0f);
+            v.metallic_factor = in.metallic_factor;
+            v.roughness_factor = in.roughness_factor;
+            v.normal_scale = in.normal_scale;
+            v.occlusion_strength = in.occlusion_strength;
+            v.clear_coat = in.clearcoat_factor;
+            // The G-buffer holds no transparency: a blended material is
+            // cut out at half coverage
+            switch (in.alpha_mode) {
+                case wry::gltf::AlphaMode::opaque:
+                    v.alpha_cutoff = 0.0f;
+                    break;
+                case wry::gltf::AlphaMode::mask:
+                    v.alpha_cutoff = in.alpha_cutoff;
+                    break;
+                case wry::gltf::AlphaMode::blend:
+                    v.alpha_cutoff = 0.5f;
+                    warn("material '" + in.name + "': alphaMode BLEND is drawn as a cut-out at 0.5");
+                    break;
+            }
+            v.flags = in.double_sided ? WRY_MATERIAL_DOUBLE_SIDED : 0u;
+        }
+        _materials = [[WryMaterialTable alloc] initWithDevice:context.device materials:materials];
+    }
+    return self;
+}
+
+- (int)meshNamed:(const std::string&)name {
+    for (std::size_t i = 0; i != _names.size(); ++i)
+        if (_names[i] == name)
+            return (int)i;
+    return -1;
+}
+
+- (NSUInteger)allocatedSize {
+    return [_pool allocatedSize];
 }
 
 @end

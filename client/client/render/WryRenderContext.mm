@@ -76,8 +76,8 @@
     auto add = [&](id object) {
         if ([object conformsToProtocol:@protocol(MTLResource)])
             total += [(id<MTLResource>)object allocatedSize];
-        else if ([object isKindOfClass:[WryMeshPool class]])
-            total += [(WryMeshPool*)object allocatedSize];
+        else if ([object isKindOfClass:[WryMeshLibrary class]])
+            total += [(WryMeshLibrary*)object allocatedSize];
         else if ([object isKindOfClass:[NSArray class]])
             for (id element in (NSArray*)object)
                 if ([element conformsToProtocol:@protocol(MTLResource)])

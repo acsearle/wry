@@ -163,24 +163,50 @@ struct MeshUniforms {
     
 };
 
-// A mesh material (docs/meshes.md): its maps, held by handle, so a
-// shader picks a material by index from a table of these in a buffer and
-// no draw binds a texture.  On the CPU a handle is the texture's
-// gpuResourceID (WryMaterialTable writes them; the textures must be made
-// known to each encoder that reads the table, which it also does).  A
-// mesh vertex names its material in coordinate.z.
+// A pool mesh's vertex (render/mesh_pool.hpp; docs/meshes.md).  The same
+// bytes in C++ and in the shaders, which read vertices from a raw buffer
+// by index (there is no vertex descriptor), so every pool mesh has this
+// one layout; what a source file lacks is made when it is loaded.
+struct PoolVertex {
+    float position[3];          // object space: +Z up, metres
+    unsigned int material;      // an index into the material table
+    float normal[3];            // unit
+    unsigned int _reserved;
+    float tangent[4];           // xyz unit, along +u; w = +-1: the bitangent is w cross(normal, tangent)
+    float coordinate[2];        // uv, v down the image
+    unsigned short color[4];    // linear rgba, 65535 is one: multiplies the base colour
+};
+
+// A mesh material (docs/meshes.md), glTF's metallic-roughness model: its
+// maps, held by handle, and its factors.  A shader picks a material by
+// index from a table of these in a buffer, so no draw binds a texture.
+// On the CPU a handle is the texture's gpuResourceID (WryMaterialTable
+// writes them; the textures must be made known to each encoder that
+// reads the table, which it also does).  A material without a map has a
+// neutral one (white; a flat normal), so the factor alone stands.
 #ifdef __METAL_VERSION__
 #define WRY_TEXTURE_HANDLE texture2d<half>
 #else
 #define WRY_TEXTURE_HANDLE uint64_t
 #endif
+// MeshMaterial::flags
+#define WRY_MATERIAL_DOUBLE_SIDED 1u    // back faces are drawn, lit on their own side
 struct MeshMaterial {
-    WRY_TEXTURE_HANDLE albedo;      // rgb: base colour; a: coverage (below half is cut out)
-    WRY_TEXTURE_HANDLE normal;      // tangent space, +Y up
-    WRY_TEXTURE_HANDLE metallic;    // b
-    WRY_TEXTURE_HANDLE roughness;   // g
-    WRY_TEXTURE_HANDLE emissive;    // rgb
-    WRY_TEXTURE_HANDLE occlusion;   // r
+    WRY_TEXTURE_HANDLE base_color;          // sRGB; rgb x factor: the base colour; a x factor: coverage
+    WRY_TEXTURE_HANDLE normal;              // linear; tangent space, +Y up; xy x normal_scale
+    WRY_TEXTURE_HANDLE metallic_roughness;  // linear; g x roughness_factor, b x metallic_factor
+    WRY_TEXTURE_HANDLE occlusion;           // linear; r, toward 1 by occlusion_strength
+    WRY_TEXTURE_HANDLE emissive;            // sRGB; rgb x factor
+    simd_float4 base_color_factor;          // linear
+    simd_float4 emissive_factor;            // linear rgb, times the emissive strength; a unused
+    float metallic_factor;
+    float roughness_factor;
+    float normal_scale;
+    float occlusion_strength;
+    float alpha_cutoff;                     // coverage below this is cut out; 0: nothing is
+    float clear_coat;                       // the varnish's strength (G-buffer material.a)
+    unsigned int flags;                     // WRY_MATERIAL_*
+    unsigned int _reserved;
 };
 
 struct MeshInstanced {

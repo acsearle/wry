@@ -45,7 +45,7 @@ enum WryPathTraceBufferIndex {
     WryPathTraceBufferMeshes,           // WryPathTraceMesh
     WryPathTraceBufferNodes,            // WryPathTraceNode, every mesh's
     WryPathTraceBufferTriangles,        // WryPathTraceTriangle, every mesh's
-    WryPathTraceBufferVertices,         // MeshVertex: the mesh pool's
+    WryPathTraceBufferVertices,         // PoolVertex: the mesh pool's
     WryPathTraceBufferIndices,          // uint: the mesh pool's, absolute into the vertices
     WryPathTraceBufferMaterials,        // MeshMaterial: the material table
     WryPathTraceBufferCellStart,        // uint per grid cell, and one more: its items' range

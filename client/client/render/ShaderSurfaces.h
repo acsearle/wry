@@ -114,6 +114,63 @@ static inline float3 brdf_cosine(float3 albedo, float3 N, float3 V, float3 L,
 
 namespace deferred {
 
+    // ---- The pool's meshes (ShaderTypes.h PoolVertex, MeshMaterial)
+
+    static inline float3 pool_position(PoolVertex v) { return float3(v.position[0], v.position[1], v.position[2]); }
+    static inline float3 pool_normal(PoolVertex v) { return float3(v.normal[0], v.normal[1], v.normal[2]); }
+    static inline float3 pool_tangent(PoolVertex v) { return float3(v.tangent[0], v.tangent[1], v.tangent[2]); }
+    static inline float2 pool_coordinate(PoolVertex v) { return float2(v.coordinate[0], v.coordinate[1]); }
+    static inline float4 pool_color(PoolVertex v) {
+        return float4(v.color[0], v.color[1], v.color[2], v.color[3]) * (1.0f / 65535.0f);
+    }
+
+    // A mesh surface point's values from its material and the samples of
+    // the material's five maps there (each renderer samples in its own
+    // way: the raster with the pipeline's derivatives, the path tracer
+    // with its ray's footprint).  `color` is the interpolated vertex
+    // colour times the instance's tint.  glTF 2.0's metallic-roughness
+    // rules: a factor multiplies its map; occlusion is pulled toward one
+    // by its strength; the normal map's xy scale by normal_scale.
+    struct PoolSurfaceValues {
+        float3 albedo;
+        float coverage;         // base alpha: cut out below the material's alpha_cutoff
+        float3 tangent_normal;  // unnormalized, in the tangent frame (x along +u, y up the image)
+        float occlusion;
+        float roughness;
+        float metallic;
+        float clear_coat;
+        float3 emission;
+    };
+
+    static inline PoolSurfaceValues pool_surface_values(MeshMaterial material, float4 color,
+                                                        float4 base_sample, float3 normal_sample,
+                                                        float4 metallic_roughness_sample,
+                                                        float occlusion_sample, float3 emissive_sample) {
+        PoolSurfaceValues out;
+        float4 base = base_sample * material.base_color_factor * color;
+        out.albedo = base.rgb;
+        out.coverage = base.a;
+        float3 n = normal_sample * 2.0f - 1.0f;
+        out.tangent_normal = float3(n.xy * material.normal_scale, n.z);
+        out.occlusion = mix(1.0f, occlusion_sample, material.occlusion_strength);
+        out.roughness = metallic_roughness_sample.g * material.roughness_factor;
+        out.metallic = metallic_roughness_sample.b * material.metallic_factor;
+        out.clear_coat = material.clear_coat;
+        out.emission = emissive_sample * material.emissive_factor.rgb;
+        return out;
+    }
+
+    // The shading normal from the interpolated vertex normal and tangent
+    // (each unit at the vertices, not renormalized: the frame a +Y-up
+    // tangent-space map was baked against), the tangent's handedness and
+    // the map's normal.  `N` already faces the viewer's side.
+    static inline float3 pool_shading_normal(float3 N, float3 T, float handedness, float3 tangent_normal) {
+        float3 B = cross(N, T) * handedness;
+        float3 n = T * tangent_normal.x + B * tangent_normal.y + N * tangent_normal.z;
+        float l = length(n);
+        return (l > 0.0f) ? n / l : normalize(N);
+    }
+
     // ---- Thickened symbols: the field and the march (the note above
     // symbol_cube_corner in Shaders.metal)
 

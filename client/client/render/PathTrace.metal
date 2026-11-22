@@ -73,7 +73,7 @@ namespace path_trace {
         const device WryPathTraceMesh* meshes;
         const device WryPathTraceNode* nodes;
         const device WryPathTraceTriangle* triangles;
-        const device MeshVertex* vertices;
+        const device PoolVertex* vertices;
         const device uint* indices;
         const device MeshMaterial* materials;
         const device uint* cell_start;
@@ -159,7 +159,7 @@ namespace path_trace {
     }
 
     // Two-sided Moller-Trumbore, as path_trace_bvh.cpp's; `front` is
-    // whether the ray meets the counter-clockwise (OBJ front) side
+    // whether the ray meets the counter-clockwise (front) side
     static bool triangle_intersect(WryPathTraceTriangle tri, float3 o, float3 d, float t_max,
                                    thread float& t, thread float2& uv, thread bool& front)
     {
@@ -464,23 +464,33 @@ namespace path_trace {
             WryPathTraceMeshInstance instance = s.instances[hit.index];
             WryPathTraceMesh mesh = s.meshes[instance.mesh];
             uint base = mesh.index_offset + 3u * hit.triangle;
-            MeshVertex v0 = s.vertices[s.indices[base]];
-            MeshVertex v1 = s.vertices[s.indices[base + 1]];
-            MeshVertex v2 = s.vertices[s.indices[base + 2]];
+            PoolVertex v0 = s.vertices[s.indices[base]];
+            PoolVertex v1 = s.vertices[s.indices[base + 1]];
+            PoolVertex v2 = s.vertices[s.indices[base + 2]];
             float b1 = hit.barycentric.x, b2 = hit.barycentric.y, b0 = 1.0f - b1 - b2;
-            float2 uv = b0 * v0.coordinate.xy + b1 * v1.coordinate.xy + b2 * v2.coordinate.xy;
+            float2 c0 = pool_coordinate(v0), c1 = pool_coordinate(v1), c2 = pool_coordinate(v2);
+            float2 uv = b0 * c0 + b1 * c1 + b2 * c2;
             float4x4 it = instance.inverse_transpose_model_transform;
-            // As the raster interpolates them: transformed, not normalized
-            float3 T = (it * (b0 * v0.tangent + b1 * v1.tangent + b2 * v2.tangent)).xyz;
-            float3 B = (it * (b0 * v0.bitangent + b1 * v1.bitangent + b2 * v2.bitangent)).xyz;
-            float3 N = (it * (b0 * v0.normal + b1 * v1.normal + b2 * v2.normal)).xyz;
+            float4x4 model = instance.model_transform;
+            // As the raster's vertex function makes them and its
+            // rasterizer interpolates them: unit at the vertices, not
+            // renormalized between
+            float3 N = b0 * normalize((it * float4(pool_normal(v0), 0.0f)).xyz)
+                + b1 * normalize((it * float4(pool_normal(v1), 0.0f)).xyz)
+                + b2 * normalize((it * float4(pool_normal(v2), 0.0f)).xyz);
+            float3 T = b0 * normalize((model * float4(pool_tangent(v0), 0.0f)).xyz)
+                + b1 * normalize((model * float4(pool_tangent(v1), 0.0f)).xyz)
+                + b2 * normalize((model * float4(pool_tangent(v2), 0.0f)).xyz);
+            float4 color = (b0 * pool_color(v0) + b1 * pool_color(v1) + b2 * pool_color(v2))
+                * float4(instance.tint.rgb, 1.0f);
             // The face (counter-clockwise is the front), in the world
-            float3 e1 = v1.position.xyz - v0.position.xyz;
-            float3 e2 = v2.position.xyz - v0.position.xyz;
+            float3 e1 = pool_position(v1) - pool_position(v0);
+            float3 e2 = pool_position(v2) - pool_position(v0);
             float3 face = cross(e1, e2);
             float3 ng = normalize((it * float4(face, 0.0f)).xyz);
-            // The triangle's material is its vertices' (one per triangle)
-            MeshMaterial material = s.materials[uint(v0.coordinate.z)];
+            // The triangle's material is its first vertex's (as the
+            // raster's flat interpolation takes it)
+            MeshMaterial material = s.materials[v0.material];
             float2 duvdx = float2(0.0f), duvdy = float2(0.0f);
             if (filtered) {
                 fp = footprint_on_plane(ray, t_ray, dDdx, dDdy, ng);
@@ -490,26 +500,29 @@ namespace path_trace {
                 float nn = max(dot(face, face), 1e-20f);
                 float2 bx = float2(dot(cross(ox, e2), face), dot(cross(e1, ox), face)) / nn;
                 float2 by = float2(dot(cross(oy, e2), face), dot(cross(e1, oy), face)) / nn;
-                float2 du1 = v1.coordinate.xy - v0.coordinate.xy, du2 = v2.coordinate.xy - v0.coordinate.xy;
+                float2 du1 = c1 - c0, du2 = c2 - c0;
                 duvdx = bx.x * du1 + bx.y * du2;
                 duvdy = by.x * du1 + by.y * du2;
             }
             gradient2d g(duvdx, duvdy);
-            float3 albedo = float3(material.albedo.sample(trilinear, uv, g).rgb);
-            float3 nt = float3(material.normal.sample(trilinear, uv, g).xyz) * 2.0f - 1.0f;
-            surface.normal = normalize(float3x3(T, B, N) * nt);
-            surface.albedo = albedo * instance.tint.rgb;
-            surface.roughness = quantize8(float(material.roughness.sample(trilinear, uv, g).g));
-            surface.metallic = quantize8(float(material.metallic.sample(trilinear, uv, g).b));
-            surface.emission = float3(material.emissive.sample(trilinear, uv, g).rgb);
-            surface.occlusion = float(material.occlusion.sample(trilinear, uv, g).r);
-            surface.geometric = ng;
-            // A back face (light and shadow rays only): a thin sheet, lit
-            // on the side the ray meets
-            if (dot(ng, d) > 0.0f) {
-                surface.geometric = -ng;
-                surface.normal = -surface.normal;
-            }
+            PoolSurfaceValues values = pool_surface_values(
+                material, color,
+                float4(material.base_color.sample(trilinear, uv, g)),
+                float3(material.normal.sample(trilinear, uv, g).xyz),
+                float4(material.metallic_roughness.sample(trilinear, uv, g)),
+                float(material.occlusion.sample(trilinear, uv, g).r),
+                float3(material.emissive.sample(trilinear, uv, g).rgb));
+            // A back face (light and shadow rays; a primary ray only on a
+            // double-sided material): lit on the side the ray meets
+            const bool back = dot(ng, d) > 0.0f;
+            surface.geometric = back ? -ng : ng;
+            surface.normal = pool_shading_normal(back ? -N : N, T, v0.tangent[3], values.tangent_normal);
+            surface.albedo = values.albedo;
+            surface.roughness = quantize8(values.roughness);
+            surface.metallic = quantize8(values.metallic);
+            surface.clear_coat = quantize8(values.clear_coat);
+            surface.emission = values.emission;
+            surface.occlusion = values.occlusion;
         }
 
         // The decals over this point, in the raster pass's order (the
@@ -679,7 +692,7 @@ namespace path_trace {
                       const device WryPathTraceMesh* meshes [[buffer(WryPathTraceBufferMeshes)]],
                       const device WryPathTraceNode* nodes [[buffer(WryPathTraceBufferNodes)]],
                       const device WryPathTraceTriangle* triangles [[buffer(WryPathTraceBufferTriangles)]],
-                      const device MeshVertex* vertices [[buffer(WryPathTraceBufferVertices)]],
+                      const device PoolVertex* vertices [[buffer(WryPathTraceBufferVertices)]],
                       const device uint* indices [[buffer(WryPathTraceBufferIndices)]],
                       const device MeshMaterial* materials [[buffer(WryPathTraceBufferMaterials)]],
                       const device uint* cell_start [[buffer(WryPathTraceBufferCellStart)]],

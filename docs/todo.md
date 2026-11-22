@@ -10,6 +10,7 @@
 - Surprising there was no undo (which would be, write back the prior state of last write?)
 
 ## Hazards found 2026-11-12
+- Found 2026-11-22: Release `--test-only` hung once in about 35 runs (30 consecutive reruns of the same binary passed): main waiting in the root nursery's join, all four pool workers idle on an empty queue, the collector cycling normally, so some test coroutine was suspended and never resumed (a lost wake-up, or a wait on something that never came).  The output was a file, fully buffered, so the test is not known (the last line flushed was machine_spawner_survives_lost_spawn starting); it is in code the mesh branch does not touch.  To catch it: run the suite on a pty in a loop with a timeout and sample the hung process
 - Found 2026-11-22 (predates the mesh work; same on main): under Metal API validation (MTL_DEBUG_LAYER=1) `mip::downsample_kernel` fails `total used threadgroupMemoryLength(59904) must be <= 32768`, which aborts a validated run at the first New Game / load unless MTL_DEBUG_LAYER_ERROR_MODE=nslog.  The kernel is over Metal's threadgroup-memory limit; it happens to work on the M1 Max
 - Transport: a kicked connection's reader can still queue a few Messages after the kick (a recv already past its readiness completes; transport.cpp kick_connection).  Decide whether consumers should drop messages from a kicked connection (check `kicked` in events(), or a stop check after recv)
 - Driven runs still write into the real ~/Desktop/assets/saves unless given `--saves DIR` (built 2026-11-22; see done.md): wry_smoke.py, wry_net_smoke.py and wry_mcp.py do not pass it yet, and a windowed session's background suite still uses the real directory
@@ -104,7 +105,7 @@ Rendering, the look and the visual UI, parked by antony 2026-11-22 while the wor
 - WryWorldScene _mapTexture[2] double buffer: the same hazard as the SpriteAtlas::commit one (fixed 2026-11-08; see done.md), NOT fixed: replaceRegion into the back texture is safe only because map builds are >= 1 s apart, not by a GPU edge (stamp the texture with the arena's frame value when sampled and defer the upload until signaledValue reaches it).  Also: if SpriteAtlas::release is ever called, the freed region needs the same stamp before reuse
 
 ### Ideas (were "For consideration")
-- Meshes: one pool, glTF, bindless materials (constref@youtube's Vulkan tutorials, adapted): IN PROGRESS on branch `meshes`; plan, decisions and what is left in [meshes.md](meshes.md) (stages 2 to 5: bindless material table, the glTF loader and new assets, glTF material features, a mesh catalog)
+- Meshes: one pool, glTF, bindless materials (constref@youtube's Vulkan tutorials, adapted): IN PROGRESS on branch `meshes`; plan, decisions and what is left in [meshes.md](meshes.md) (stage 4: exercising glTF's material features, double-sided faces in the path tracer, straight-alpha base colour; stage 5: a mesh catalog, removing the old OBJ files)
 - Consider adding variable fonts/optical weights.  Consider round-stroke-end font for SDF compatibility.  Consider stb\_font (vector at all?) and freetype (variable at all?) vs our font thing.  Optical weights may be expressible as SDF threshold, but design weight's won't be.
 - Consider if the symbol glyphs belong in a font.
 - wry2 contains a somewhat successful decal shadow experiment for rounded cubes

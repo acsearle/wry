@@ -761,9 +761,6 @@ namespace deferred {
         // MeshInstanced::albedo: a linear tint multiplying the albedo
         // texture (white for an untinted instance)
         half4 tint [[flat]];
-        // The vertex's material (MeshVertex::coordinate.z), an index
-        // into the material table
-        uint material [[flat]];
     };
     
     // This is the g-buffer
@@ -821,7 +818,6 @@ namespace deferred {
         
         out.coordinate = in.coordinate;
         out.tint = half4(instance.albedo);
-        out.material = uint(in.coordinate.z);
         
         float4 position_world = instance.model_transform * in.position;
         out.tangent_world   = instance.inverse_transpose_model_transform * in.tangent;
@@ -833,11 +829,9 @@ namespace deferred {
         return out;
     }
     
-    // TODO: Three.js shaders suggest there is a conventional structure for
-    //       texture packing like OcclusionRoughnessMetallic <=> RGB
-
-    // The body of the mesh fragment functions below: the textures'
-    // sampler is theirs to choose
+    // The world-map quad's surface (the pool's meshes have their own
+    // functions further down): MeshVertex vertices and six bound maps;
+    // the textures' sampler is the caller's to choose
     static FragmentFunctionOutput
     fragment_body(VertexFunctionOutput in,
                   bool front_facing,
@@ -889,25 +883,6 @@ namespace deferred {
         
     }
 
-    // The pool's meshes: the maps are the vertex's material's, read from
-    // the material table
-    [[fragment]] FragmentFunctionOutput
-    fragment_function(VertexFunctionOutput in [[stage_in]],
-                               bool front_facing [[front_facing]], //:todo: for debugging
-                               constant MeshUniforms& uniforms  [[ buffer(AAPLBufferIndexUniforms) ]],
-                               const device MeshMaterial* materials [[buffer(AAPLBufferIndexMaterials)]])
-    {
-        constexpr sampler trilinearSampler(mag_filter::linear,
-                                           min_filter::linear,
-                                           mip_filter::linear,
-                                           s_address::repeat,
-                                           t_address::repeat);
-        MeshMaterial material = materials[in.material];
-        return fragment_body(in, front_facing, uniforms, material.emissive, material.albedo,
-                             material.metallic, material.normal, material.roughness,
-                             material.occlusion, trilinearSampler);
-    }
-
     // The world-map quad: one texel per tile, so magnification shows the
     // tiles as the flat cells they are rather than a blur between them
     [[fragment]] FragmentFunctionOutput
@@ -933,56 +908,139 @@ namespace deferred {
     
     
     
-    struct ShadowVertexFunctionOutput {
-        float4 clipSpacePosition [[position]];
-        float4 coordinate;
+    // ---- The pool's meshes (render/mesh_pool.hpp): PoolVertex vertices,
+    // materials from the material table.
+    //
+    // The tangent frame is the one a +Y-up tangent-space normal map is
+    // baked against (MikkTSpace's convention): the vertex normal and
+    // tangent, each unit, are interpolated without renormalizing, and
+    // the bitangent is w cross(N, T) per fragment.  The instance's
+    // transform takes the normal by its inverse transpose and the
+    // tangent by itself; it must not mirror (the winding and w assume a
+    // right-handed transform).
+
+    struct PoolVertexFunctionOutput {
+        float4 position_clip [[position]];
+        float2 coordinate;
+        float3 tangent_world;
+        float3 normal_world;
+        // The vertex's colour times MeshInstanced::albedo (linear)
+        half4 color;
+        float handedness [[flat]];
         uint material [[flat]];
     };
-        
-    [[vertex]] ShadowVertexFunctionOutput
-    shadow_vertex_function(uint vertex_id [[ vertex_id ]],
-                                    uint instance_id [[ instance_id ]],
-                                    constant MeshUniforms &uniforms  [[buffer(AAPLBufferIndexUniforms)]],
-                                    const device MeshVertex *vertexArray [[buffer(AAPLBufferIndexVertices)]],
-                                    const device MeshInstanced *instancedArray [[buffer(AAPLBufferIndexInstanced)]])
+
+    [[vertex]] PoolVertexFunctionOutput
+    pool_vertex_function(uint vertex_id [[ vertex_id ]],
+                         uint instance_id [[ instance_id ]],
+                         constant MeshUniforms &uniforms  [[buffer(AAPLBufferIndexUniforms)]],
+                         const device PoolVertex *vertexArray [[buffer(AAPLBufferIndexVertices)]],
+                         const device MeshInstanced *instancedArray [[buffer(AAPLBufferIndexInstanced)]])
     {
-        ShadowVertexFunctionOutput out;
-        MeshVertex in = vertexArray[vertex_id];
+        PoolVertexFunctionOutput out;
+        PoolVertex in = vertexArray[vertex_id];
         MeshInstanced instance = instancedArray[instance_id];
-        out.coordinate = in.coordinate;
-        out.material = uint(in.coordinate.z);
-        float4 worldSpacePosition = instance.model_transform * in.position;
-        out.clipSpacePosition = uniforms.light_viewprojection_transform * worldSpacePosition;
+        float4 position_world = instance.model_transform * float4(pool_position(in), 1.0f);
+        out.position_clip = uniforms.viewprojection_transform * position_world;
+        out.coordinate = pool_coordinate(in);
+        out.normal_world = normalize((instance.inverse_transpose_model_transform * float4(pool_normal(in), 0.0f)).xyz);
+        out.tangent_world = normalize((instance.model_transform * float4(pool_tangent(in), 0.0f)).xyz);
+        out.handedness = in.tangent[3];
+        out.color = half4(pool_color(in) * float4(instance.albedo.rgb, 1.0f));
+        out.material = in.material;
         return out;
     }
-    
-    
-    [[fragment]] void
-    shadow_fragment_function(ShadowVertexFunctionOutput in [[stage_in]],
-                             const device MeshMaterial* materials [[buffer(AAPLBufferIndexMaterials)]])
-    
+
+    [[fragment]] FragmentFunctionOutput
+    pool_fragment_function(PoolVertexFunctionOutput in [[stage_in]],
+                           bool front_facing [[front_facing]],
+                           const device MeshMaterial* materials [[buffer(AAPLBufferIndexMaterials)]])
     {
         constexpr sampler trilinearSampler(mag_filter::linear,
                                            min_filter::linear,
                                            mip_filter::linear,
                                            s_address::repeat,
                                            t_address::repeat);
-        
-        half4 albedoSample = materials[in.material].albedo.sample(trilinearSampler, in.coordinate.xy);
-        
-        if (albedoSample.a < 0.5f)
+        MeshMaterial material = materials[in.material];
+        const bool two_sided = (material.flags & WRY_MATERIAL_DOUBLE_SIDED) != 0;
+        // A mesh with a double-sided material is drawn unculled; its
+        // other materials' back faces go here
+        if (!front_facing && !two_sided)
             discard_fragment();
-        
+
+        PoolSurfaceValues surface = pool_surface_values(
+            material, float4(in.color),
+            float4(material.base_color.sample(trilinearSampler, in.coordinate)),
+            float3(material.normal.sample(trilinearSampler, in.coordinate).xyz),
+            float4(material.metallic_roughness.sample(trilinearSampler, in.coordinate)),
+            float(material.occlusion.sample(trilinearSampler, in.coordinate).r),
+            float3(material.emissive.sample(trilinearSampler, in.coordinate).rgb));
+        // the g-buffer can't support transparency so coverage is a
+        // threshold (glTF's alphaMode MASK; an opaque material's is 0)
+        if (surface.coverage < material.alpha_cutoff)
+            discard_fragment();
+
+        // A back face is lit on its own side
+        float3 N = front_facing ? in.normal_world : -in.normal_world;
+        float3 normal = pool_shading_normal(N, in.tangent_world, in.handedness, surface.tangent_normal);
+
+        FragmentFunctionOutput out;
+        out.light = half4(half3(surface.emission), 1.0h);
+        out.albedo = half4(half3(surface.albedo), 1.0h);
+        out.normal = half4(half3(normal), 0.0h);
+        out.material.r = half(surface.occlusion);
+        out.material.g = half(surface.roughness);
+        out.material.b = half(surface.metallic);
+        out.material.a = half(surface.clear_coat);
+        // Linear view depth; the rasterized position's w is 1 / clip w
+        out.depth = 1.0f / in.position_clip.w;
+        return out;
     }
-    
-    
-    
-    
-    
-    
-    
-    
-    
+
+    struct PoolShadowVertexFunctionOutput {
+        float4 clipSpacePosition [[position]];
+        float2 coordinate;
+        float alpha;
+        uint material [[flat]];
+    };
+
+    [[vertex]] PoolShadowVertexFunctionOutput
+    pool_shadow_vertex_function(uint vertex_id [[ vertex_id ]],
+                                uint instance_id [[ instance_id ]],
+                                constant MeshUniforms &uniforms  [[buffer(AAPLBufferIndexUniforms)]],
+                                const device PoolVertex *vertexArray [[buffer(AAPLBufferIndexVertices)]],
+                                const device MeshInstanced *instancedArray [[buffer(AAPLBufferIndexInstanced)]])
+    {
+        PoolShadowVertexFunctionOutput out;
+        PoolVertex in = vertexArray[vertex_id];
+        MeshInstanced instance = instancedArray[instance_id];
+        out.coordinate = pool_coordinate(in);
+        out.alpha = float(in.color[3]) * (1.0f / 65535.0f);
+        out.material = in.material;
+        float4 worldSpacePosition = instance.model_transform * float4(pool_position(in), 1.0f);
+        out.clipSpacePosition = uniforms.light_viewprojection_transform * worldSpacePosition;
+        return out;
+    }
+
+    // Both faces cast.  Only a cut-out material reads its texture
+    [[fragment]] void
+    pool_shadow_fragment_function(PoolShadowVertexFunctionOutput in [[stage_in]],
+                                  const device MeshMaterial* materials [[buffer(AAPLBufferIndexMaterials)]])
+    {
+        constexpr sampler trilinearSampler(mag_filter::linear,
+                                           min_filter::linear,
+                                           mip_filter::linear,
+                                           s_address::repeat,
+                                           t_address::repeat);
+        MeshMaterial material = materials[in.material];
+        if (material.alpha_cutoff > 0.0f) {
+            float alpha = float(material.base_color.sample(trilinearSampler, in.coordinate).a)
+                * material.base_color_factor.a * in.alpha;
+            if (alpha < material.alpha_cutoff)
+                discard_fragment();
+        }
+    }
+
     // ---- Thickened symbols.
     //
     // The field is render/symbol_sdf.hpp's: per cell, the planar signed
@@ -1016,7 +1074,7 @@ namespace deferred {
         float3(-1.0f,  1.0f,  1.0f), float3( 1.0f,  1.0f,  1.0f),
     };
 
-    // Outward counter-clockwise, as the OBJ meshes are wound
+    // Outward counter-clockwise, as the pool's meshes are wound
     constant ushort symbol_cube_index[36] = {
         4, 5, 7,  4, 7, 6,   // +z
         0, 2, 3,  0, 3, 1,   // -z

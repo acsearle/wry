@@ -45,7 +45,9 @@ ignored. A malformed file warns and leaves the compiled-in values in place.
 ## What stays in ~/Desktop/assets
 
 `~/Desktop/assets` (outside git) keeps the **binary blobs and caches**:
-meshes (`.obj`, `.blend`), textures and atlases (`.png`, `.jpg`), fonts,
+meshes (`meshes/*.gltf` with their `.bin`, written by `tools/*.py` there or
+exported from the `.blend` sources; docs/meshes.md), textures and atlases
+(`.png`, `.jpg`), fonts,
 sounds, the save databases, and anything regenerated from sources. The game
 still `chdir`s there at startup (`core/main.mm`) and loads those by relative
 path; `config/settings.json` (user settings) and `saves/` live there too.

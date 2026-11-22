@@ -40,7 +40,6 @@
 #include "spawner.hpp"
 #include "matter.hpp"
 #include "presentation.hpp"
-#include "mesh.hpp"
 #include "palette.hpp"
 #include "platform.hpp"
 #include "sRGB.hpp"
@@ -48,7 +47,6 @@
 #include "symbol_sdf.hpp"
 #include "term.hpp"
 #include "text.hpp"
-#include "Wavefront.hpp"
 #include "world.hpp"
 
 #include "save.hpp"
@@ -233,14 +231,13 @@ struct WryNumberGlyph {
     simd_float4 _point_coordinate;
     simd_float4 _si_coordinate[5];
     
-    // Every mesh's geometry (render/mesh_pool.hpp), shared with later
-    // scenes; the meshes below are ids into it.  The material table
-    // (one material per mesh, the mesh's id) and the frame's instances
-    // are this scene's
+    // Every mesh's geometry and materials (render/mesh_pool.hpp), made
+    // once per process and shared; the meshes below are ids into the
+    // pool (-1: the file was missing).  The frame's instances are this
+    // scene's
     WryMeshPool* _meshPool;
     WryMaterialTable* _meshMaterials;
     wry::MeshDrawList _meshDraws;
-    int _truck_mesh;
     int _mine_mesh;
     int _furnace_mesh;
     // The visualization of MATTER_SHIPPING_CONTAINER
@@ -248,12 +245,13 @@ struct WryNumberGlyph {
     // The terrain matters (MATTER_WATER .. MATTER_LIMESTONE) are a dark
     // tile captioned with the kind (atlas row 2, by name from assets.json)
     // carrying a pile of it: sand art in an invisible cube, poured in
-    // light grey layers (assets sandbox.obj + sandbox_layers.png,
-    // tools/sandbox_gen.py), tinted presentation().matter_color
+    // light grey layers (assets meshes/sandbox.gltf, tools/sandbox_gen.py
+    // or sandbox_photo.py), tinted presentation().matter_color
     int _sandbox_mesh;
     // The Ship (spawner.hpp): a bulk carrier assembled from a kit of
-    // one-cell modules, prow + four holds + stern (assets ship_*.obj,
-    // ship_palette.png, tools/ship_gen.py), authored prow +x
+    // one-cell modules, prow + four holds + stern (assets
+    // meshes/ship_*.gltf, ship_palette.png, tools/ship_gen.py), authored
+    // prow +x
     int _ship_prow_mesh;
     int _ship_hold_mesh;
     int _ship_stern_mesh;
@@ -281,6 +279,19 @@ struct WryNumberGlyph {
     NSLog(@"%s\n", __PRETTY_FUNCTION__);
 }
 
+// The mesh files, in the pool's order (the raster passes draw in it, and
+// the path tracer's image depends on it); a mesh's name is its file's
+// stem.  glTF, written by assets/tools (gltf_write.py; docs/meshes.md)
+static const char* const kMeshFiles[] = {
+    "meshes/furnace.gltf",
+    "meshes/mine.gltf",
+    "meshes/container20.gltf",
+    "meshes/sandbox.gltf",
+    "meshes/ship_prow.gltf",
+    "meshes/ship_hold.gltf",
+    "meshes/ship_stern.gltf",
+};
+
 // The decodes the init below makes, by the same paths and premultiplication
 // (newTextureFromResource: and newMipmappedTextureFromResource: premultiply;
 // the symbol atlas and glyphs do not).  The tiny constant-colour textures
@@ -301,9 +312,8 @@ struct WryNumberGlyph {
     for (const char* name : {"terrain/Terrain_Albedo", "terrain/Terrain_NormalGL", "terrain/Terrain_ORM",
                              "day", "sandbox_photo", "Container20_AO", "Container20_Normal", "testpattern"})
         preload->image(wry::path_for_resource(name, "png"), true);
-    for (const char* name : {"sandbox.obj", "truck2.obj", "furnace.obj", "mine.obj",
-                             "ship_prow.obj", "ship_hold.obj", "ship_stern.obj", "Container20_Proxy.obj"})
-        preload->mesh(name);
+    for (const char* file : kMeshFiles)
+        preload->model(file);
 }
 
 // The Metal device, command queue, shader library, depth-stencil states,
@@ -496,8 +506,8 @@ struct WryNumberGlyph {
             
             MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
             descriptor.label = @"Shadow map pipeline";
-            descriptor.vertexFunction = [_ctx newFunctionWithName:@"deferred::shadow_vertex_function"];
-            descriptor.fragmentFunction = [_ctx newFunctionWithName:@"deferred::shadow_fragment_function"];
+            descriptor.vertexFunction = [_ctx newFunctionWithName:@"deferred::pool_shadow_vertex_function"];
+            descriptor.fragmentFunction = [_ctx newFunctionWithName:@"deferred::pool_shadow_fragment_function"];
             descriptor.vertexBuffers[AAPLBufferIndexVertices].mutability = MTLMutabilityImmutable;
             descriptor.vertexBuffers[AAPLBufferIndexUniforms].mutability = MTLMutabilityImmutable;
             descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
@@ -533,11 +543,12 @@ struct WryNumberGlyph {
             descriptor.colorAttachments[AAPLColorIndexAmbient].writeMask = MTLColorWriteMaskNone;
             descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
 
-            descriptor.vertexFunction = [_ctx newFunctionWithName:@"deferred::vertex_function"];
-            descriptor.fragmentFunction = [_ctx newFunctionWithName:@"deferred::fragment_function"];
+            descriptor.vertexFunction = [_ctx newFunctionWithName:@"deferred::pool_vertex_function"];
+            descriptor.fragmentFunction = [_ctx newFunctionWithName:@"deferred::pool_fragment_function"];
             descriptor.label = @"Deferred G-buffer";
             _deferredGBufferRenderPipelineState = [_ctx newRenderPipelineStateWithDescriptor:descriptor];
 
+            descriptor.vertexFunction = [_ctx newFunctionWithName:@"deferred::vertex_function"];
             descriptor.fragmentFunction = [_ctx newFunctionWithName:@"deferred::map_fragment_function"];
             descriptor.label = @"Deferred G-buffer (world map)";
             _mapGBufferRenderPipelineState = [_ctx newRenderPipelineStateWithDescriptor:descriptor];
@@ -769,103 +780,72 @@ struct WryNumberGlyph {
         }
         
         {
-            // The meshes, in the pool's order (the raster passes draw in
-            // it, and the path tracer's image depends on it).  The pool is
-            // written once, here, and only read by draws after, so every
-            // scene shares one (the render context's assetCache), keyed by
-            // every file's modification time; the material table and the
-            // frame's instances are this scene's.  Each mesh has one
-            // material, numbered as the mesh.
-            struct Source { int* id; const char* file; };
-            const Source sources[] = {
-                {&_furnace_mesh, "furnace.obj"},
-                {&_mine_mesh, "mine.obj"},
-                {&_truck_mesh, "truck2.obj"},
-                {&_container_mesh, "Container20_Proxy.obj"},
-                {&_sandbox_mesh, "sandbox.obj"},
-                {&_ship_prow_mesh, "ship_prow.obj"},
-                {&_ship_hold_mesh, "ship_hold.obj"},
-                {&_ship_stern_mesh, "ship_stern.obj"},
-            };
-            std::optional<wry::LoadTimer> poolTimer(std::in_place, "mesh pool");
-            NSMutableString* key = [NSMutableString stringWithString:@"mesh pool"];
-            for (const Source& source : sources) {
-                NSString* stem = [NSString stringWithUTF8String:std::filesystem::path(source.file).stem().c_str()];
-                [key appendFormat:@"|%@", [_ctx assetKeyForResource:stem ofType:@"obj" recipe:@"mesh/material per mesh"]];
+            // The mesh library: every file's geometry in one pool and its
+            // materials in one table, written once, here, and only read
+            // after, so it is made once per process (the render context's
+            // assetCache) and never freed: frames in flight and later
+            // scenes share it.  The key names every mesh file and its
+            // buffer file with their modification times, so an edited
+            // mesh rebuilds the library at the next scene (the old one
+            // stays cached: nothing evicts).  The materials' images are
+            // the context's cached textures
+            wry::LoadTimer timer("mesh library");
+            NSMutableString* key = [NSMutableString stringWithString:@"mesh library"];
+            for (const char* file : kMeshFiles) {
+                std::filesystem::path stem = file;
+                stem.replace_extension();
+                NSString* name = [NSString stringWithUTF8String:stem.c_str()];
+                [key appendFormat:@"|%@|%@", [_ctx assetKeyForResource:name ofType:@"gltf" recipe:@"mesh"],
+                                             [_ctx assetKeyForResource:name ofType:@"bin" recipe:@"mesh"]];
             }
-            _meshPool = _ctx.assetCache[key];
-            if (!_meshPool) {
+            WryMeshLibrary* library = _ctx.assetCache[key];
+            if (!library) {
                 wry::MeshPoolData data;
-                for (const Source& source : sources) {
-                    // Preloaded (parsed on the pool), or now
-                    std::optional<wry::mesh::mesh> mesh;
+                std::vector<std::string> problems;
+                for (const char* file : kMeshFiles) {
+                    // Preloaded (read on the pool), or now
+                    std::optional<wry::gltf::Model> model;
                     if (wry::AssetPreload* preload = _ctx.assetPreload) {
-                        wry::LoadTimer timer("  take preloaded ", source.file);
-                        mesh = preload->take_mesh(source.file);
+                        wry::LoadTimer timer("  take preloaded ", file);
+                        model = preload->take_model(file);
                     }
-                    if (!mesh) {
-                        wry::LoadTimer timer("  from_obj and MeshVertexify ", source.file);
-                        mesh = wry::from_obj(source.file);
-                        mesh->MeshVertexify();
+                    if (!model) {
+                        wry::LoadTimer timer("  gltf::load ", file);
+                        std::string error;
+                        model = wry::gltf::load(file, &error);
+                        if (!model)
+                            problems.push_back(error);
                     }
-                    (void) data.add_unindexed(mesh->hack_MeshVertex.data(), mesh->hack_MeshVertex.size(),
-                                              (std::uint32_t)data.meshes.size());
+                    const std::string name = std::filesystem::path(file).stem().string();
+                    if (model) {
+                        for (const std::string& warning : model->warnings)
+                            problems.push_back(std::string(file) + ": " + warning);
+                        (void) data.add(name, *model);
+                    } else {
+                        // Keeps its place and its name; draws nothing
+                        (void) data.add(name, nullptr, 0, nullptr, 0, 0);
+                    }
                 }
-                _meshPool = [[WryMeshPool alloc] initWithDevice:_ctx.device data:data];
-                _ctx.assetCache[key] = _meshPool;
+                library = [[WryMeshLibrary alloc] initWithContext:_ctx data:data warnings:&problems];
+                _ctx.assetCache[key] = library;
+                for (const std::string& problem : problems) {
+                    NSLog(@"mesh library: %s", problem.c_str());
+                    _model->_gui.append_log(wry::StringView(problem.c_str()), std::chrono::seconds(15));
+                }
             }
-            poolTimer.reset();
-            int next = 0;
-            for (const Source& source : sources)
-                *source.id = next++;
-            assert((size_t)next == [_meshPool meshes].size());
-
-            // The maps a mesh's material starts with: white, fully metallic
-            // (the white texture's blue channel), rough, flat
-            WryMeshTextures plain;
-            plain.emissive = _black;
-            plain.albedo = _white;
-            plain.metallic = _white;
-            plain.normal = _blue;
-            plain.roughness = _darkgray;
-            plain.occlusion = _white;
-            std::vector<WryMeshTextures> materials([_meshPool meshes].size(), plain);
+            _meshPool = library.pool;
+            _meshMaterials = library.materials;
             _meshDraws.reset([_meshPool meshes].size());
-
-            {
-                id<MTLTexture> palette = [_ctx newMipmappedTextureFromResource:@"ship_palette"
-                                                                        ofType:@"png"
-                                                               withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
-                // painted wood: a dielectric
-                for (int m : {_ship_prow_mesh, _ship_hold_mesh, _ship_stern_mesh}) {
-                    materials[m].albedo = palette;
-                    materials[m].metallic = _black;
-                }
-            }
-            // loose stuff is a matte dielectric: roughness 1 (the white
-            // texture's green channel) and metallic 0 (black's blue)
-            materials[_sandbox_mesh].roughness = _white;
-            materials[_sandbox_mesh].metallic = _black;
-            materials[_sandbox_mesh].albedo = [_ctx newMipmappedTextureFromResource:@"sandbox_photo"
-                                                                                 ofType:@"png"
-                                                                        withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
-
-            // Baked-detail workflow: the render mesh is the 12-triangle box
-            // proxy; the corrugation and door geometry live in the normal and
-            // occlusion maps baked from the high-poly source.  Normal and
-            // occlusion are non-color data, so they load linear (not sRGB).
-            // The test-pattern albedo makes UV orientation and scale problems
-            // visible; swap for a real paint texture when one exists.
-            materials[_container_mesh].albedo = [_ctx newMipmappedTextureFromResource:@"testpattern"
-                                                                                   ofType:@"png"
-                                                                          withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
-            materials[_container_mesh].normal = [_ctx newMipmappedTextureFromResource:@"Container20_Normal"
-                                                                                   ofType:@"png"
-                                                                          withPixelFormat:MTLPixelFormatRGBA8Unorm];
-            materials[_container_mesh].occlusion = [_ctx newMipmappedTextureFromResource:@"Container20_AO"
-                                                                                  ofType:@"png"
-                                                                         withPixelFormat:MTLPixelFormatRGBA8Unorm];
-            _meshMaterials = [[WryMaterialTable alloc] initWithDevice:_ctx.device materials:materials];
+            _furnace_mesh = [library meshNamed:"furnace"];
+            _mine_mesh = [library meshNamed:"mine"];
+            // Baked-detail workflow: the render mesh is a 12-triangle box
+            // proxy; the corrugation and door geometry live in the normal
+            // and occlusion maps baked from the high-poly source
+            _container_mesh = [library meshNamed:"container20"];
+            _sandbox_mesh = [library meshNamed:"sandbox"];
+            _ship_prow_mesh = [library meshNamed:"ship_prow"];
+            _ship_hold_mesh = [library meshNamed:"ship_hold"];
+            _ship_stern_mesh = [library meshNamed:"ship_stern"];
         }
                     
         {
@@ -2988,7 +2968,7 @@ struct WryNumberGlyph {
 
         // Draw the 3D entities (each no-ops on zero instances)
 
-        [_meshPool encode:mesh_draws materials:_meshMaterials encoder:render_command_encoder];
+        [_meshPool encode:mesh_draws materials:_meshMaterials cullMode:MTLCullModeNone encoder:render_command_encoder];
         
         // TODO: add an irradiance buffer from the light
         //
@@ -3219,7 +3199,7 @@ struct WryNumberGlyph {
 
                 }
 
-                [_meshPool encode:mesh_draws materials:_meshMaterials encoder:encoder];
+                [_meshPool encode:mesh_draws materials:_meshMaterials cullMode:MTLCullModeBack encoder:encoder];
 
 
                 // Image decals: the digits printed on the number tiles,

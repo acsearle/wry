@@ -150,7 +150,7 @@ namespace {
         return;
     _meshSource = pool;
     const std::vector<wry::PoolMesh>& meshes = [pool meshes];
-    const MeshVertex* v = (const MeshVertex*)pool.vertexBuffer.contents;
+    const PoolVertex* v = (const PoolVertex*)pool.vertexBuffer.contents;
     const unsigned int* index = (const unsigned int*)pool.indexBuffer.contents;
     std::vector<WryPathTraceNode> nodes;
     std::vector<WryPathTraceTriangle> triangles;
@@ -163,8 +163,10 @@ namespace {
         // The pool's indices are in range of its vertices (MeshPoolData::add)
         const std::size_t triangle_count = source.index_count / 3;
         std::vector<simd_float4> positions(3 * triangle_count);
-        for (std::size_t i = 0; i != positions.size(); ++i)
-            positions[i] = v[index[source.index_offset + i]].position;
+        for (std::size_t i = 0; i != positions.size(); ++i) {
+            const PoolVertex& p = v[index[source.index_offset + i]];
+            positions[i] = simd_make_float4(p.position[0], p.position[1], p.position[2], 1.0f);
+        }
         wry::PathTraceBVH bvh = wry::build_path_trace_bvh(positions.data(), triangle_count);
         // The kernel's traversal stack holds 32 (it needs the depth + 1)
         if (wry::path_trace_bvh_depth(bvh) > 31)
@@ -286,6 +288,13 @@ namespace {
     // A material table too short for the pool's vertices would be read
     // past its end: no meshes then (the raster refuses the same way)
     const bool materials_cover = frame.mesh_materials.count >= frame.mesh_pool.materialCount;
+    if (!materials_cover) {
+        static bool said = false;
+        if (!said)
+            NSLog(@"path trace: the material table has %lu materials, the vertices name %lu; no meshes traced",
+                  (unsigned long)frame.mesh_materials.count, (unsigned long)frame.mesh_pool.materialCount);
+        said = true;
+    }
     const std::size_t mesh_count = materials_cover
         ? std::min(_meshTable.size(), frame.mesh_draws->batches.size()) : 0;
     for (std::size_t k = 0; k != mesh_count; ++k) {

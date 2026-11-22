@@ -1,7 +1,7 @@
 # Meshes: one pool, glTF, bindless materials
 
 Status: IN PROGRESS on branch `meshes` (started 2026-11-22).  Stages 0 to
-2 are built; 3 to 5 are planned.  This file is the plan, the decisions and
+3 are built; 4 and 5 are planned.  This file is the plan, the decisions and
 the log; docs/todo.md and docs/done.md point here.
 
 ## Why
@@ -117,9 +117,67 @@ frame.
    main (the per-mesh texture binds are gone).
    Still as before: OBJ loading, unshared 80-byte vertices, six separate
    maps per material, the world-map quad's classic texture bindings.
-3. **glTF loader**, new assets, the Python generators writing glTF,
-   `io/Wavefront.*` deleted.  Check: path-trace comparison (tangent frames
-   and welded vertices change the frames slightly).
+3. **glTF.**  DONE 2026-11-22.  Wavefront is gone.
+   - `io/gltf.{hpp,cpp}` on vendored cgltf 1.15 (`io/cgltf.h`): a file
+     becomes one triangle list in the game's conventions (the header
+     says which), every primitive of its default scene placed by its
+     node; materials carry glTF's factors and name their images as
+     files.  What a file lacks is made; what is not read is skipped with
+     a warning (shown in the floating log when the library is built).
+     Tested with a quad through the whole path, missing attributes, a
+     mirrored node, garbage, every truncation of a good file and
+     bit-flipped copies.
+   - `PoolVertex` (ShaderTypes.h, 64 bytes): position, material index,
+     normal, tangent with handedness, uv, 16-bit linear colour.
+     `MeshVertex` remains for the world-map quad and the debug pipelines
+     only.
+   - `MeshMaterial` (112 bytes): five maps (base colour, normal,
+     metallic-roughness, occlusion, emissive) and glTF's factors, alpha
+     cutoff, clear-coat strength and a double-sided flag.  A material
+     without a map gets the table's neutral one (white; a normal exact to
+     2^-15), so the factor alone stands.
+   - `MeshPoolData::add(name, model)` puts a model's vertices and indices
+     in the pool, its materials at the end of the table and its images
+     in one list (a file used by several meshes once).  `WryMeshLibrary`
+     makes the Metal objects: the textures through the context's cache,
+     sRGB for base colour and emissive, linear for the rest.  The library
+     is cached for the process and never freed, which is what keeps the
+     textures the table's handles name alive for frames in flight
+     (`useResources` does not retain).
+   - Shaders: `deferred::pool_vertex_function` / `pool_fragment_function`
+     / `pool_shadow_*` (Shaders.metal) and the path tracer's mesh hit
+     share `pool_surface_values` and `pool_shading_normal`
+     (ShaderSurfaces.h): the tangent frame is MikkTSpace's convention
+     (unit normal and tangent interpolated without renormalizing,
+     bitangent w cross(N, T) per fragment).  The shadow pass reads a
+     texture only for a cut-out material.
+   - Assets, in `~/Desktop/assets` (outside git): `tools/gltf_write.py`
+     (arrays to .gltf + .bin: turns the generators' +Z up and v-up to
+     glTF's, computes tangents) and `tools/obj2gltf.py` (a one-off
+     converter).  `ship_gen.py`, `sandbox_gen.py`, `sandbox_photo.py` and
+     `stockpile_gen.py` write `meshes/*.gltf` directly; `furnace`, `mine`
+     and `container20` were converted from their OBJs (their sources are
+     old .blend files).  Materials reproduce the old hand-assigned looks
+     (the grey-187 roughness the scene used to bind is the factor
+     0.4969).  The truck mesh, which nothing instanced, is not carried
+     over.  The old .obj / .mtl files and scripts are backed up in
+     `backup_2026-11-22/` and still in place (stage 5 removes them).
+   - The preload reads models on the pool (`AssetPreload::model`): the
+     whole set in about 20 ms in Debug.
+   Check: against main's frames, the raster views differ by at most one
+   8-bit level in 97 to 99% of the pixels that differ at all (0.5 to 2.8%
+   of each frame, all on meshes), by 2 in most of the rest, and by 3 to
+   11 at about 140 pixels on the fully metallic mine and furnace, whose
+   default normal is now exactly flat where the old blue.png was (127,
+   127, 255); map mode is identical; the path-traced albedo view is
+   identical and its normal view within one level.  Frames from the
+   generators' own output match frames from the converted OBJs to a
+   handful of single-level pixels.  Clean under Metal API and shader
+   validation; Debug and Release suites pass.
+   Left for stage 4: a double-sided material is not yet seen from behind
+   by the path tracer's primary rays; base-colour textures are still
+   loaded premultiplied (wrong at a cut-out's edge); nothing ships with
+   a cut-out, emissive or clear-coat material to exercise those paths.
 4. **Material features**: the factors, one occlusion-roughness-metallic
    map, alpha mask and cutoff, double-sided, emissive, clear-coat.
 5. **A mesh catalog** in `assets/` (entity kind to file, scale, offset)
@@ -137,6 +195,18 @@ frame.
   is not a pool mesh.
 - `MeshInstanced.metallic`, `.roughness` and `.emissive` are read by no
   shader.
+- An instance's transform must not mirror: the winding and the tangent's
+  handedness assume it is right-handed (a mirrored NODE in a file is
+  handled at load).
+- A mesh file names images by relative URI; the texture cache is keyed
+  by the path as written from the working directory, so two files
+  reaching one image through different spellings would make two
+  textures.  The loader normalizes `..`, which covers what the tools
+  write.
+- `render/mesh.{hpp,cpp}` (procedural mesh experiments, 1080 lines) is
+  no longer used by anything that draws.
+- The generators and converters live with the assets, outside git
+  (todo.md's LATER item would move them into the repo).
 - Requires argument buffers tier 2 (`WryMaterialTable` aborts without):
   every Apple silicon GPU has it.  On another backend the same shape is
   a descriptor-indexed texture array plus an index per material.
@@ -152,6 +222,22 @@ Metal state and lifetime; the path tracer; build variants, tests and docs),
 and each finding is then re-traced by a second agent told to refute it.
 Only what survives is acted on.
 
+- **Stage 2** (3070fd4), 2026-11-22: no defect in the bindless path
+  (argument-buffer layout, `useResources` in both render passes and the
+  compute pass, the float round trip of the material id, the restart key,
+  the buffer index shift).  Kept, fixed with stage 3: the path tracer
+  refused a short material table silently where this file said both
+  renderers log (it logs now); todo.md still listed stage 2 as open; the
+  mesh_pool test did not pin the material clamp (that code is gone: a
+  vertex's material is an integer now, and one past the table is given
+  the mesh's first material, tested); and a latent lifetime hazard: the
+  table's own neutral textures were owned by the table alone, and
+  declaring a texture to an encoder does not retain it, so a scene
+  replaced while its last frame was in flight could have freed them.
+  Unreachable then (no material lacked a map); stage 3 makes it routine,
+  so the table now belongs to a library that is never freed, and
+  WryMeshPool.h states the rule.  Refuted: "path_tracing.md's restart-key
+  sentence is stale" (it lists the textures bound, which is still true).
 - **Stage 1** (3717b42), 2026-11-22: no correctness, lifetime or
   Release-only defect found.  Kept, all minor, fixed with stage 2:
   docs/async_loading.md and render/docs/metal4_migration.md still

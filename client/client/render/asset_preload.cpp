@@ -10,7 +10,6 @@
 #include <cstring>
 #include <system_error>
 
-#include "Wavefront.hpp"
 #include "load_timing.hpp"
 #include "test.hpp"
 
@@ -55,17 +54,11 @@ namespace wry {
             co_return;
         }
 
-        coroutine::Task decode_mesh(Publisher<wry::mesh::mesh> out, std::string path) {
-            LoadTimer timer("preload mesh ", path.c_str());
-            std::error_code ec;
-            if (!std::filesystem::exists(path, ec))
-                co_return;
-            try {
-                wry::mesh::mesh m = from_obj(path);
-                m.MeshVertexify();
-                out.value = std::move(m);
-            } catch (...) {
-            }
+        // A file that cannot be read publishes nothing: the synchronous
+        // load reports why
+        coroutine::Task decode_model(Publisher<gltf::Model> out, std::string path) {
+            LoadTimer timer("preload model ", path.c_str());
+            out.value = gltf::load(path);
             co_return;
         }
 
@@ -126,13 +119,13 @@ namespace wry {
         _scope->soon(decode_image(Publisher(std::move(slot)), key.first, premultiplied));
     }
 
-    void AssetPreload::mesh(std::filesystem::path const& path) {
+    void AssetPreload::model(std::filesystem::path const& path) {
         std::string key = path.string();
-        if (_meshes.contains(key))
+        if (_models.contains(key))
             return;
-        auto slot = std::make_shared<Slot<wry::mesh::mesh>>();
-        _meshes.emplace(key, slot);
-        _scope->soon(decode_mesh(Publisher(std::move(slot)), key));
+        auto slot = std::make_shared<Slot<gltf::Model>>();
+        _models.emplace(key, slot);
+        _scope->soon(decode_model(Publisher(std::move(slot)), key));
     }
 
     void AssetPreload::symbol_atlas(std::filesystem::path const& path) {
@@ -167,8 +160,8 @@ namespace wry {
         return take_from(_images, std::make_pair(path.string(), premultiplied));
     }
 
-    std::optional<wry::mesh::mesh> AssetPreload::take_mesh(std::filesystem::path const& path) {
-        return take_from(_meshes, path.string());
+    std::optional<gltf::Model> AssetPreload::take_model(std::filesystem::path const& path) {
+        return take_from(_models, path.string());
     }
 
     std::optional<AssetPreload::SymbolAtlas> AssetPreload::take_symbol_atlas(std::filesystem::path const& path) {
@@ -178,7 +171,7 @@ namespace wry {
     void AssetPreload::wait() {
         for (auto& [key, slot] : _images)
             slot->wait();
-        for (auto& [key, slot] : _meshes)
+        for (auto& [key, slot] : _models)
             slot->wait();
         for (auto& [key, slot] : _symbol_atlases)
             slot->wait();
@@ -212,7 +205,7 @@ namespace wry {
             require(!preload.take_image(white, true).has_value());
         }
         require(!preload.take_image("no_such_asset_preload_test.png", false).has_value());
-        require(!preload.take_mesh("never_requested.obj").has_value());
+        require(!preload.take_model("never_requested.gltf").has_value());
         co_return;
     };
 
