@@ -96,7 +96,10 @@ class Process:
         self.log_path = os.path.join(workdir, f"{name}.log")
         self.log = open(self.log_path, "wb")
         self.process = subprocess.Popen(
-            [binary, "--headless", "--no-tests", "--control-socket", self.socket_path, *extra],
+            # --saves: each process's session log stays out of the
+            # player's saves (which keep only the newest ten logs)
+            [binary, "--headless", "--no-tests", "--control-socket", self.socket_path,
+             "--saves", os.path.join(workdir, f"{name}-saves"), *extra],
             stdout=self.log, stderr=subprocess.STDOUT, env=game_environment())
         deadline = time.monotonic() + 60
         while not os.path.exists(self.socket_path):

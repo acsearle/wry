@@ -318,11 +318,13 @@ namespace wry::gltf {
                 tangents[4 * i] = t.x;
                 tangents[4 * i + 1] = t.y;
                 tangents[4 * i + 2] = t.z;
-                tangents[4 * i + 3] = (have && mirrored[i]) ? -1.0f : 1.0f;
+                // w is the kind's alone: a mirrored corner whose direction
+                // had to be made up is still a mirrored triangle's corner
+                tangents[4 * i + 3] = mirrored[i] ? -1.0f : 1.0f;
             }
         }
 
-        // The most vertices or indices one file may have
+        // The most vertices, and the most indices, one file may have
         constexpr std::size_t kMostElements = std::size_t{1} << 26;
 
         const cgltf_accessor* attribute_of(const cgltf_primitive& p, cgltf_attribute_type type) {
@@ -343,9 +345,10 @@ namespace wry::gltf {
         }
 
         // One primitive, placed by `matrix` (the node's world transform,
-        // column-major as cgltf gives it), appended to the model
+        // column-major as cgltf gives it), appended to the model, which
+        // may hold `most` vertices and `most` indices
         void append_primitive(Model& model, const cgltf_primitive& primitive, const float* matrix,
-                              std::uint32_t material, const std::string& where) {
+                              std::uint32_t material, const std::string& where, std::size_t most) {
             if (primitive.type != cgltf_primitive_type_triangles) {
                 warn(model, where + ": not a triangle list; skipped");
                 return;
@@ -359,12 +362,23 @@ namespace wry::gltf {
             const cgltf_accessor* position_accessor = attribute_of(primitive, cgltf_attribute_type_position);
             if (!position_accessor || !position_accessor->count)
                 return;
-            // No file of ours comes near this; one that claims more (an
-            // accessor with no buffer behind it can claim anything) is
-            // not given the memory
-            if ((position_accessor->count > kMostElements) || (primitive.indices && (primitive.indices->count > kMostElements))) {
-                warn(model, where + ": more than 2^26 vertices or indices; skipped");
-                return;
+            // The file's budget, before anything is read or allocated
+            // for this primitive: an accessor with no buffer behind it
+            // can claim any count, and a mesh many nodes place would
+            // otherwise be unpacked in full for each of them only to be
+            // turned away.  A primitive without NORMAL becomes a vertex
+            // per index
+            {
+                const std::size_t vertices = position_accessor->count;
+                const std::size_t index_count = primitive.indices ? primitive.indices->count : vertices;
+                const std::size_t vertex_room = most - std::min(most, model.vertices.size());
+                const std::size_t index_room = most - std::min(most, model.indices.size());
+                const bool flat = attribute_of(primitive, cgltf_attribute_type_normal) == nullptr;
+                if ((vertices > vertex_room) || (index_count > index_room) || (flat && (index_count > vertex_room))) {
+                    warn(model, where + ": the file passes its limit of " + std::to_string(most)
+                         + " vertices or indices; skipped");
+                    return;
+                }
             }
             const std::size_t n = position_accessor->count;
             std::vector<float> raw_positions;
@@ -535,12 +549,14 @@ namespace wry::gltf {
                 }
             }
 
-            // A whole file's budget, as one primitive's above (the
-            // vectors grow geometrically: no reserve to exact sizes here,
-            // which would copy the model so far for every primitive)
+            // The budget again: splitting at mirrored seams can have
+            // added vertices.  (The vectors grow geometrically: no
+            // reserve to exact sizes here, which would copy the model so
+            // far for every primitive)
             const std::size_t count = positions.size();
-            if ((model.vertices.size() + count > kMostElements) || (model.indices.size() + indices.size() > kMostElements)) {
-                warn(model, where + ": the file passes 2^26 vertices or indices; skipped");
+            if ((model.vertices.size() + count > most) || (model.indices.size() + indices.size() > most)) {
+                warn(model, where + ": the file passes its limit of " + std::to_string(most)
+                     + " vertices or indices; skipped");
                 return;
             }
             const std::uint32_t base = (std::uint32_t)model.vertices.size();
@@ -579,11 +595,11 @@ namespace wry::gltf {
             return false;
         }
 
-    } // namespace
-
-    std::optional<Model> parse(std::span<const std::uint8_t> bytes,
-                               const std::filesystem::path& directory,
-                               std::string* error) {
+    // parse(), with the file's limit of vertices and of indices given
+    // (the tests reach it with a small one)
+    std::optional<Model> parse_within(std::span<const std::uint8_t> bytes,
+                                      const std::filesystem::path& directory,
+                                      std::string* error, std::size_t most) {
         auto fail = [&](std::string text) -> std::optional<Model> {
             if (error)
                 *error = utf8_clean(std::move(text));
@@ -593,7 +609,7 @@ namespace wry::gltf {
         // values: the bytes must be aligned for that
         if ((reinterpret_cast<std::uintptr_t>(bytes.data()) % alignof(std::max_align_t)) != 0) {
             std::vector<std::uint8_t> aligned(bytes.begin(), bytes.end());
-            return parse(aligned, directory, error);
+            return parse_within(aligned, directory, error, most);
         }
         cgltf_options options = {};
         cgltf_data* data = nullptr;
@@ -706,12 +722,20 @@ namespace wry::gltf {
                     material = default_material;
                 }
                 append_primitive(model, primitive, matrix, material,
-                                 "mesh '" + mesh_name + "' primitive " + std::to_string(k));
+                                 "mesh '" + mesh_name + "' primitive " + std::to_string(k), most);
             }
         }
         if (model.indices.empty())
             return fail("glTF: no triangles");
         return model;
+    }
+
+    } // namespace
+
+    std::optional<Model> parse(std::span<const std::uint8_t> bytes,
+                               const std::filesystem::path& directory,
+                               std::string* error) {
+        return parse_within(bytes, directory, error, kMostElements);
     }
 
     std::optional<Model> load(const std::filesystem::path& path, std::string* error) {
@@ -1122,6 +1146,26 @@ namespace wry::gltf {
             }
         }
         require(w[0] == 1.0f && w[1] == -1.0f);
+        {
+            // A mirrored triangle whose normals lie along its +u (so the
+            // tangent, projected off the normal, is nothing and has to
+            // be made up): its corners are still a mirrored triangle's
+            Bin folded;
+            const int fp = folded.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}), kVec3x3);
+            const int fn = folded.add(floats({1, 0, 0,  1, 0, 0,  1, 0, 0}), kVec3x3);
+            // u runs along +x; the image's up runs the wrong way for a
+            // right-handed frame with the face's normal (+y)
+            const int fuv = folded.add(floats({0, 0,  1, 0,  0, 1}), "\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"");
+            const std::string one = "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{"
+                "\"POSITION\":" + n(fp) + ",\"NORMAL\":" + n(fn) + ",\"TEXCOORD_0\":" + n(fuv) + "}}]}],";
+            std::optional<Model> made = parse(folded.glb(one), "/x", &error);
+            require(made.has_value() && made->vertices.size() == 3);
+            for (const Vertex& v : made->vertices) {
+                require(v.tangent[3] == -1.0f);
+                // and the made-up direction is unit and off the normal
+                require(near(v.tangent[0] * v.normal[0] + v.tangent[1] * v.normal[1] + v.tangent[2] * v.normal[2], 0));
+            }
+        }
         // a copy is its original's twin
         for (std::size_t c = 0; c != 3; ++c) {
             const std::uint32_t i = m.indices[3 + c];
@@ -1147,8 +1191,13 @@ namespace wry::gltf {
         };
         std::string error;
         {
+            // five positions at a stride of 2^62: (5 - 1) * 2^62 is 2^64,
+            // which wraps to nothing in the parser's own size check, so
+            // its validation takes the 36-byte view as big enough
             Bin bin;
-            const int p = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}), kVec3x3, ",\"byteStride\":4611686018427387904");
+            const int p = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}),
+                                  "\"componentType\":5126,\"count\":5,\"type\":\"VEC3\"",
+                                  ",\"byteStride\":4611686018427387904");
             require(!parse(bin.glb(scene_head + mesh(p)), "/x", &error).has_value());
             require(error.find("stride") != std::string::npos);
         }
@@ -1189,6 +1238,25 @@ namespace wry::gltf {
                                   "\"values\":{\"bufferView\":0}}");
             require(!parse(bin.glb(scene_head + mesh(p)), "/x", &error).has_value());
             require(error.find("sparse") != std::string::npos);
+        }
+        {
+            // The file's limit: one triangle fits a limit of three; the
+            // same mesh placed by two nodes passes it, and the second is
+            // turned away (before it is read) with a warning
+            Bin bin;
+            const int p = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}), kVec3x3);
+            const int nn = bin.add(floats({0, 1, 0,  0, 1, 0,  0, 1, 0}), kVec3x3);
+            const std::string triangle = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":" + std::to_string(p)
+                + ",\"NORMAL\":" + std::to_string(nn) + "}}]}],";
+            std::optional<Model> m = parse_within(bin.glb(scene_head + triangle), "/x", &error, 3);
+            require(m.has_value() && m->vertices.size() == 3 && m->warnings.empty());
+            require(!parse_within(bin.glb(scene_head + triangle), "/x", &error, 2).has_value());
+            const std::string twice = "\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[{\"mesh\":0},{\"mesh\":0,\"translation\":[5,0,0]}],";
+            m = parse_within(bin.glb(twice + triangle), "/x", &error, 5);
+            require(m.has_value() && m->vertices.size() == 3 && m->indices.size() == 3);
+            require(m->warnings.size() == 1 && m->warnings[0].find("limit of 5") != std::string::npos);
+            m = parse_within(bin.glb(twice + triangle), "/x", &error, 6);
+            require(m.has_value() && m->vertices.size() == 6 && m->warnings.empty());
         }
         require(utf8_clean("plain") == "plain");
         require(utf8_clean("caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x9A\x80") == "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x9A\x80");

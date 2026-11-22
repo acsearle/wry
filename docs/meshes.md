@@ -246,7 +246,10 @@ frame.
 
 - Not merged: `meshes` is a branch in the worktree
   `~/Desktop/worktrees.nosync/wry-meshes`.  Nothing was run in a window;
-  every check was offscreen.
+  every check was offscreen (Debug with ASan + UBSan, Release, and the
+  suite under TSan with no reports).
+- The last commit (the final review's fixes) has not itself been
+  reviewed by a second agent.
 - Adding a mesh: export glTF (.gltf + .bin + PNGs, +Y up, tangents on if
   it has a normal map) or write one with `tools/gltf_write.py`, put it in
   `~/Desktop/assets/meshes/`, add it to `assets/meshes.json`, and look at
@@ -304,6 +307,39 @@ Metal state and lifetime; the path tracer; build variants, tests and docs),
 and each finding is then re-traced by a second agent told to refute it.
 Only what survives is acted on.
 
+- **Stages 4 and 5 and the stage 3 fixes** (02adbbc, 302f8be, 5c3f7e5),
+  2026-11-22, on Opus (the earlier reviews ran on the session's model),
+  with lenses: do the previous fixes hold; the catalog and the preview
+  command; the path tracer's material flags and its agreement with the
+  raster; threads, lifetime and docs.  The path tracer lens found
+  nothing.  Kept and fixed:
+  - Two of the previous fixes were incomplete.  The tangent builders gave
+    a mirrored corner w = +1 when its tangent had to be made up (a normal
+    along +u), so a triangle's corners could still disagree: w is now the
+    triangle kind's alone, in gltf.cpp and gltf_write.py.  And the file's
+    element limit was checked only after a primitive had been unpacked,
+    so a mesh placed by many nodes (or an accessor with no buffer behind
+    it) repeated that work each time: the budget is now checked before
+    anything is read.
+  - The bounds test did not test the hole: its "wrapping" stride did not
+    wrap, so cgltf's own validation refused it anyway.  It now uses a
+    count that makes the multiplication wrap, and the file limit has a
+    test (through `parse_within`, with a limit of a few vertices).
+  - Preloaded images still went through `from_png`, which aborts on a
+    damaged file, and carried no time, so an image edited between launch
+    and the first scene was cached as the new file.  The image preload
+    uses `try_from_png` and is stamped as models are.
+  - A material image or mesh file with no extension got a cache key that
+    never changed (the key stat'ed "name."): keys now come from the path
+    as written (`-assetKeyForFile:recipe:`).
+  - A `mesh-preview` far from the view dragged the path tracer's grid
+    (which covers every item given to it, capped and centred between
+    them) off what was in view: previews beyond 64 cells of the focus
+    are not emitted.
+  - A catalog scale or offset that is finite as a double but not as a
+    float was accepted; they are checked as floats.
+  - The Source's value label kept a hard-coded place while its mesh
+    followed the catalog: the label now hangs off the mesh's place.
 - **Stage 3** (460c0a2, b652d86), 2026-11-22, with lenses of its own
   (the loader as a parser of untrusted input; conventions and maths end
   to end from the Python writer to both renderers; Metal layout and
@@ -319,9 +355,10 @@ Only what survives is acted on.
     buffer.  `gltf::parse` now checks, by division, that every view lies
     in its buffer and every accessor in its view, refuses unusable
     strides and misaligned data, and refuses sparse accessors outright,
-    all before cgltf_validate runs.  Tested with a wrapping stride, an
-    odd stride, a legitimate stride, an accessor past its view, a view
-    past its buffer and a sparse accessor.
+    all before cgltf_validate runs.  Tested with a stride that wraps
+    (corrected by the next review: the first version's did not), an odd
+    stride, a legitimate stride, an accessor past its view, a view past
+    its buffer and a sparse accessor.
   - The "every truncation" test did not test what it said: the GLB
     header's length refused every cut first.  It now also patches the
     container to agree with each cut.

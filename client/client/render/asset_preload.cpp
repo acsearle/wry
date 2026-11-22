@@ -39,20 +39,18 @@ namespace wry {
             }
         };
 
-        coroutine::Task decode_image(Publisher<matrix<RGBA8Unorm_sRGB>> out, std::string path, bool premultiplied) {
+        // A file that is missing or that libpng refuses publishes
+        // nothing: the caller's own load deals with it
+        coroutine::Task decode_image(Publisher<AssetPreload::StampedImage> out, std::string path, bool premultiplied) {
             LoadTimer timer("preload image ", path.c_str());
-            // from_png aborts on a missing file: leave that to the
-            // synchronous load, where it always happened
-            std::error_code ec;
-            if (!std::filesystem::exists(path, ec))
-                co_return;
-            try {
-                matrix<RGBA8Unorm_sRGB> image = from_png(StringView(path.c_str()));
+            AssetPreload::StampedImage result;
+            result.stamp = AssetPreload::stamp_of(path);
+            std::optional<matrix<RGBA8Unorm_sRGB>> image = try_from_png(path.c_str());
+            if (image) {
                 if (premultiplied)
-                    multiply_alpha_inplace(image);
-                out.value = std::move(image);
-            } catch (...) {
-                // the synchronous load will report it
+                    multiply_alpha_inplace(*image);
+                result.image = std::move(*image);
+                out.value = std::move(result);
             }
             co_return;
         }
@@ -123,7 +121,7 @@ namespace wry {
         auto key = std::make_pair(path.string(), premultiplied);
         if (_images.contains(key))
             return;
-        auto slot = std::make_shared<Slot<matrix<RGBA8Unorm_sRGB>>>();
+        auto slot = std::make_shared<Slot<StampedImage>>();
         _images.emplace(key, slot);
         _scope->soon(decode_image(Publisher(std::move(slot)), key.first, premultiplied));
     }
@@ -165,20 +163,24 @@ namespace wry {
         }
     }
 
+    std::filesystem::file_time_type AssetPreload::stamp_of(std::filesystem::path const& path) {
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(path, ec);
+        return ec ? std::filesystem::file_time_type::min() : stamp;
+    }
+
     std::optional<matrix<RGBA8Unorm_sRGB>> AssetPreload::take_image(std::filesystem::path const& path, bool premultiplied) {
-        return take_from(_images, std::make_pair(path.string(), premultiplied));
+        std::optional<StampedImage> stamped = take_from(_images, std::make_pair(path.string(), premultiplied));
+        if (!stamped || (stamp_of(path) != stamped->stamp))
+            return std::nullopt;    // not decoded, or rewritten since it was
+        return std::move(stamped->image);
     }
 
     void AssetPreload::stamps_of(std::filesystem::path const& path, std::filesystem::file_time_type out[2]) {
         std::filesystem::path bin = path;
         bin.replace_extension(".bin");
-        std::error_code ec;
-        out[0] = std::filesystem::last_write_time(path, ec);
-        if (ec)
-            out[0] = std::filesystem::file_time_type::min();
-        out[1] = std::filesystem::last_write_time(bin, ec);
-        if (ec)
-            out[1] = std::filesystem::file_time_type::min();
+        out[0] = stamp_of(path);
+        out[1] = stamp_of(bin);
     }
 
     std::optional<gltf::Model> AssetPreload::take_model(std::filesystem::path const& path) {
@@ -239,7 +241,8 @@ namespace wry {
 
     // A preloaded model is given only while its file is as it was read:
     // rewritten since (a newer modification time), the take is empty and
-    // the caller reads the file itself
+    // the caller reads the file itself.  A damaged image publishes
+    // nothing rather than aborting
     define_test("asset_preload_model_stamp") {
         char pattern[] = "/tmp/wry-preload-test-XXXXXX";
         char* made = mkdtemp(pattern);
@@ -282,6 +285,23 @@ namespace wry {
             std::filesystem::last_write_time(file, before + std::chrono::seconds(5), ec);
             require(!ec);
             require(!preload.take_model(file).has_value());
+        }
+        {
+            // A file named .png that is not one: nothing is published
+            // (and nothing aborts); the taker's own load reports it
+            const std::filesystem::path bad = directory / "bad.png";
+            FILE* f = std::fopen(bad.c_str(), "wb");
+            require(f);
+            require(std::fwrite("not a png", 1, 9, f) == 9);
+            require(std::fclose(f) == 0);
+            coroutine::Nursery scope;
+            AssetPreload preload(&scope);
+            preload.image(bad, false);
+            [[maybe_unused]] std::ptrdiff_t cancelled = co_await scope.join();
+            require(!preload.take_image(bad, false).has_value());
+            std::string why;
+            require(!try_from_png(bad.c_str(), &why).has_value());
+            require(!why.empty());
         }
         std::error_code ec;
         std::filesystem::remove_all(directory, ec);

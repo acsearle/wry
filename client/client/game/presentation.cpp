@@ -375,9 +375,11 @@ namespace wry {
                     Table<String, Json> const& fields = record.as_object();
                     if (fields.contains(StringView("scale"))) {
                         Json const& v = fields.at(StringView("scale"));
-                        const double scale = v.is_number() ? v.as_number() : 0.0;
-                        if (std::isfinite(scale) && (scale > 0.0))
-                            e.scale = (float)scale;
+                        // (checked as the float it is kept as: a double
+                        // can be finite where its float is not)
+                        const float scale = v.is_number() ? (float)v.as_number() : 0.0f;
+                        if (std::isfinite(scale) && (scale > 0.0f))
+                            e.scale = scale;
                         else
                             _warn(warnings, {file, ": ", name, ": 'scale' is not a positive number; 1 is used"});
                     }
@@ -385,7 +387,7 @@ namespace wry {
                         Json const& v = fields.at(StringView("offset"));
                         bool good = v.is_array() && (v.size() == 3);
                         for (std::size_t k = 0; good && (k != 3); ++k)
-                            good = v[k].is_number() && std::isfinite(v[k].as_number());
+                            good = v[k].is_number() && std::isfinite((float)v[k].as_number());
                         if (good)
                             for (std::size_t k = 0; k != 3; ++k)
                                 e.offset[k] = (float)v[k].as_number();
@@ -725,15 +727,21 @@ namespace wry {
                 "{ \"meshes\": {"
                 "   \"zebra\": { \"file\": \"meshes/zebra.gltf\", \"scale\": 2, \"offset\": [1, 2, 3] },"
                 "   \"ant\": { \"file\": \"meshes/ant.gltf\", \"scale\": -1, \"offset\": [1, 2], \"colour\": 3 },"
+                "   \"bee\": { \"file\": \"meshes/bee.gltf\", \"scale\": 1e39, \"offset\": [0, -1e39, 0] },"
                 "   \"nofile\": { \"scale\": 1 },"
                 "   \"notobject\": 5 },"
                 "  \"roles\": { \"PILE\": \"zebra\", \"SINK\": \"gone\", \"WHEEL\": \"ant\", \"SOURCE\": 7 },"
                 "  \"extra\": 1 }"), &w);
-            require(p.mesh.meshes.size() == 2);
-            require(p.mesh.meshes[0].name == StringView("ant") && p.mesh.meshes[1].name == StringView("zebra"));
+            require(p.mesh.meshes.size() == 3);
+            require(p.mesh.meshes[0].name == StringView("ant") && p.mesh.meshes[2].name == StringView("zebra"));
             require(p.mesh.meshes[0].scale == 1.0f && p.mesh.meshes[0].offset[0] == 0.0f);
-            require(p.mesh.meshes[1].scale == 2.0f && p.mesh.meshes[1].offset[2] == 3.0f);
-            require(p.mesh.role(MESH_ROLE_PILE) == &p.mesh.meshes[1]);
+            // finite as doubles, not as the floats they are kept as: refused
+            require(p.mesh.meshes[1].name == StringView("bee"));
+            require(p.mesh.meshes[1].scale == 1.0f && p.mesh.meshes[1].offset[1] == 0.0f);
+            require(_mentions(w, "bee: 'scale' is not a positive number"));
+            require(_mentions(w, "bee: 'offset' is not three numbers"));
+            require(p.mesh.meshes[2].scale == 2.0f && p.mesh.meshes[2].offset[2] == 3.0f);
+            require(p.mesh.role(MESH_ROLE_PILE) == &p.mesh.meshes[2]);
             require(p.mesh.role(MESH_ROLE_SINK) == nullptr);        // names 'gone'
             require(p.mesh.role(MESH_ROLE_CONTAINER) == nullptr);   // compiled-in name, not in this list
             require(_mentions(w, "unknown key 'extra'"));

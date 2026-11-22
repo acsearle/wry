@@ -112,8 +112,12 @@ namespace wry {
         AssetPreload(AssetPreload const&) = delete;
         AssetPreload& operator=(AssetPreload const&) = delete;
 
-        // A PNG decoded by from_png, premultiplied if asked, as
-        // WryRenderContext's newTextureFromResource does
+        // A PNG decoded as from_png does, premultiplied if asked, as
+        // WryRenderContext's newTextureFromResource does.  A file that
+        // cannot be decoded publishes nothing (the caller's own load
+        // reports it, or aborts, as that caller always did).  The file's
+        // modification time is noted before it is read, and a take gives
+        // the image only if it still stands (as for a model, below)
         void image(std::filesystem::path const& path, bool premultiplied);
         // A mesh file by gltf::load (io/gltf.hpp).  The file's and its
         // .bin's modification times are noted before it is read, and a
@@ -144,7 +148,13 @@ namespace wry {
         // Until every request not yet taken has finished, without taking
         void wait();
 
-        // (for the tasks: a model and the times its files had when read)
+        // (for the tasks: an image and the time its file had when read; a
+        // model and the times its files had)
+        struct StampedImage {
+            matrix<RGBA8Unorm_sRGB> image;
+            std::filesystem::file_time_type stamp;
+        };
+        static std::filesystem::file_time_type stamp_of(std::filesystem::path const& path);
         struct StampedModel {
             gltf::Model model;
             std::filesystem::file_time_type stamps[2];     // the file's, its .bin's (min() if absent)
@@ -154,7 +164,7 @@ namespace wry {
     private:
 
         coroutine::Nursery* _scope;
-        std::map<std::pair<std::string, bool>, std::shared_ptr<Slot<matrix<RGBA8Unorm_sRGB>>>> _images;
+        std::map<std::pair<std::string, bool>, std::shared_ptr<Slot<StampedImage>>> _images;
         std::map<std::string, std::shared_ptr<Slot<StampedModel>>> _models;
         std::map<std::string, std::shared_ptr<Slot<SymbolAtlas>>> _symbol_atlases;
 

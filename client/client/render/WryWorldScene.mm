@@ -806,15 +806,12 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
             auto text = [](wry::String const& t) { return std::string(t.chars.data(), t.chars.size()); };
             NSMutableString* key = [NSMutableString stringWithString:@"mesh library"];
             for (wry::MeshEntry const& entry : catalog.meshes) {
-                std::filesystem::path stem = text(entry.file);
-                const std::string extension = stem.extension().string();
-                stem.replace_extension();
-                NSString* resource = [NSString stringWithUTF8String:stem.c_str()];
-                NSString* type = [NSString stringWithUTF8String:(extension.empty() ? "" : extension.c_str() + 1)];
                 // (a .glb has no .bin beside it: that key just never changes)
+                std::filesystem::path bin = text(entry.file);
+                bin.replace_extension(".bin");
                 [key appendFormat:@"|%s=%@|%@", text(entry.name).c_str(),
-                                  [_ctx assetKeyForResource:resource ofType:type recipe:@"mesh"],
-                                  [_ctx assetKeyForResource:resource ofType:@"bin" recipe:@"mesh"]];
+                                  [_ctx assetKeyForFile:text(entry.file) recipe:@"mesh"],
+                                  [_ctx assetKeyForFile:bin recipe:@"mesh"]];
             }
             WryMeshLibrary* library = _ctx.assetCache[key];
             if (library && ![library imagesUnchanged]) {
@@ -2525,14 +2522,21 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
                 
         // for (const auto& [qi, q] : entities->data) {
             // Entity* q = entities[qi];
-        // `mesh-preview`: catalog meshes standing on tiles, wherever the
-        // view is
+        // `mesh-preview`: catalog meshes standing on tiles.  Only those
+        // within kPreviewReach cells of the view's focus are emitted: the
+        // path tracer sizes its grid to cover every item it is given
+        // (capped, and then centred between them), so one far away would
+        // take the grid off what is in view
+        constexpr float kPreviewReach = 64.0f;
         for (wry::WorldState::MeshPreview const& preview : _model->_mesh_previews) {
             auto found = _meshByName.find(std::string(preview.name.chars.data(), preview.name.chars.size()));
             if (found == _meshByName.end())
                 continue;
-            emitting_onscreen = true;
             const simd_float4 location = make<float4>(_model->render_position(preview.at), 0.0f, 1.0f);
+            // (render space has the focus tile at its origin)
+            if (!(simd_length(location.xy) <= kPreviewReach))
+                continue;
+            emitting_onscreen = true;
             const simd_float4x4 A = WryPlacedMeshTransform(found->second, location, preview.yaw);
             MeshInstanced m = {};
             m.model_transform = A;
@@ -2709,9 +2713,12 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
 
             } else if (auto p = dynamic_cast<const LocalizedEntity*>(q)){
 
-                // The mine and the furnace stand a cell north of their
-                // entity (the catalog's offset), half size (its scale)
-                simd_float4 location = make<float4>(_model->render_position(p->_location) + make<float2>(0.0f, 1.0f), 0.0f, 1.0f);
+                // The mine and the furnace stand where the catalog puts
+                // them (as shipped: a cell north of their entity, half
+                // size).  `location` is that place on the board; the
+                // Source's label below hangs off it, so it follows the
+                // mesh if the catalog moves it (the label's step toward
+                // the viewer is the mine's shape, and stays here)
                 const WryPlacedMesh* placed = nullptr;
                 if (dynamic_cast<const Source*>(q)) {
                     placed = &_meshRole[wry::MESH_ROLE_SOURCE];
@@ -2719,6 +2726,8 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
                     placed = &_meshRole[wry::MESH_ROLE_SINK];
                 }
                 const int s = placed ? placed->mesh : -1;
+                const simd_float2 stands = placed ? placed->offset.xy : make<float2>(0.0f, 1.0f);
+                simd_float4 location = make<float4>(_model->render_position(p->_location) + stands, 0.0f, 1.0f);
 
                 if (s >= 0) {
                     // now make the instance

@@ -71,6 +71,20 @@
     return [NSString stringWithFormat:@"%@.%@|%lld|%@", name, ext, ticks, recipe];
 }
 
+- (NSString*)assetKeyForFile:(const std::filesystem::path&)path
+                      recipe:(NSString*)recipe
+{
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(path, ec);
+    const long long ticks = ec ? -1LL : (long long)stamp.time_since_epoch().count();
+    // (a path that is not UTF-8 still gets a key: its bytes as Latin-1)
+    NSString* name = [NSString stringWithUTF8String:path.c_str()];
+    if (!name)
+        name = [[NSString alloc] initWithBytes:path.c_str() length:strlen(path.c_str())
+                                      encoding:NSISOLatin1StringEncoding];
+    return [NSString stringWithFormat:@"%@|%lld|%@", name, ticks, recipe];
+}
+
 - (NSUInteger)cachedAssetBytes {
     NSUInteger total = 0;
     auto add = [&](id object) {
@@ -491,19 +505,12 @@
                               pixelFormat:(MTLPixelFormat)pixelFormat
                                     error:(std::string*)error
 {
-    std::filesystem::path stem = path;
-    const std::string extension = stem.extension().string();
-    stem.replace_extension();
-    NSString* name = [NSString stringWithUTF8String:stem.c_str()];
-    NSString* type = [NSString stringWithUTF8String:(extension.empty() ? "" : extension.c_str() + 1)];
-    if (!name || !type) {
-        if (error)
-            *error = "the path is not UTF-8";
-        return nil;
-    }
-    NSString* key = [self assetKeyForResource:name ofType:type
-                                       recipe:[NSString stringWithFormat:@"texture/%lu/straight/kernel0",
-                                               (unsigned long)pixelFormat]];
+    NSString* key = [self assetKeyForFile:path
+                                   recipe:[NSString stringWithFormat:@"material texture/%lu/straight/kernel0",
+                                           (unsigned long)pixelFormat]];
+    NSString* name = [NSString stringWithUTF8String:path.filename().c_str()];
+    if (!name)
+        name = @"(material map)";
     if (id<MTLTexture> cached = self.assetCache[key])
         return cached;
     wry::LoadTimer timer("material texture ", path.c_str());

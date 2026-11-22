@@ -86,7 +86,10 @@ def main(argv):
     log_path = os.path.join(workdir, "client.log")
     print(f"wry_smoke: {binary}\n  log: {log_path}")
     with open(log_path, "wb") as log:
-        process = subprocess.Popen([binary, "--offscreen", "--no-tests", "--control-socket", socket_path],
+        # --saves: the session's log and any save stay out of the player's
+        # saves (which keep only the newest ten logs)
+        process = subprocess.Popen([binary, "--offscreen", "--no-tests", "--control-socket", socket_path,
+                                    "--saves", os.path.join(workdir, "saves")],
                                    stdout=log, stderr=subprocess.STDOUT, env=game_environment())
     try:
         deadline = time.monotonic() + 60

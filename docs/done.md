@@ -13,7 +13,7 @@ Notes on finished todo items, moved here from docs/todo.md so that todo.md holds
 
 ### Hazards
 - Tests and every offscreen/GUI session wrote into the real ~/Desktop/assets/saves, and the session logs keep only the newest ten, so scripted runs rotated real logs out.
-  - DONE 2026-11-22: `--saves DIR` (core/main.mm, io/save.{hpp,cpp} set_saves_directory) keeps saves and session logs in DIR; `--test-only` without it uses a fresh directory under the system's temporary one, removed at exit (the Debug suite passes there and leaves the real directory untouched).  `dump` now names a Ship (it printed "? (type tag ...)").  OPEN (todo.md): the smoke scripts and wry_mcp.py do not pass `--saves` yet
+  - DONE 2026-11-22: `--saves DIR` (core/main.mm, io/save.{hpp,cpp} set_saves_directory) keeps saves and session logs in DIR; `--test-only` without it uses a fresh directory under the system's temporary one, removed at exit (the Debug suite passes there and leaves the real directory untouched).  `dump` now names a Ship (it printed "? (type tag ...)").  tools/wry_smoke.py and tools/wry_net_smoke.py pass it (both pass, and leave the real directory untouched).  OPEN (todo.md): a windowed session's background suite
 
 ## Moved 2026-11-09
 

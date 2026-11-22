@@ -72,6 +72,10 @@
 - (nonnull NSString*)assetKeyForResource:(nonnull NSString*)name
                                   ofType:(nonnull NSString*)ext
                                   recipe:(nonnull NSString*)recipe;
+// The same for a file by its path as written (whatever its extension, or
+// none): "PATH|<mtime>|recipe"
+- (nonnull NSString*)assetKeyForFile:(const std::filesystem::path&)path
+                              recipe:(nonnull NSString*)recipe;
 
 // Bytes the GPU holds for assetCache and environmentCache
 - (NSUInteger)cachedAssetBytes;
@@ -206,8 +210,8 @@
 // from the working directory: straight alpha, as glTF's textures are
 // (nothing here multiplies colour by alpha), with the mips of
 // -generateMipmapsForTexture:cellSize:straightAlpha: (cell 0, straight),
-// made once per process and shared (assetCache; the same entry as the
-// straight, cell-0 loader above makes).  nil if the file is missing or is
+// made once per process and shared (assetCache, keyed by the path as
+// written and the file's modification time).  nil if the file is missing or is
 // not a PNG libpng accepts, with the reason in `error` if given: unlike
 // the loaders above this never aborts, since a mesh file names its
 // images.
