@@ -41,9 +41,14 @@ namespace wry {
     namespace {
         constexpr uint32_t SAVE_VERSION = TERM_SAVE_VERSION;
 
+        // --saves DIR (set_saves_directory): written once by main before
+        // any other thread starts, and only read after
+        std::filesystem::path g_saves_override;
+
         std::filesystem::path saves_dir() {
             // TODO: real per-user save location.  Cwd is fine for sketch.
-            std::filesystem::path p{"saves"};
+            std::filesystem::path p = g_saves_override.empty()
+                ? std::filesystem::path{"saves"} : g_saves_override;
             std::error_code ec;
             std::filesystem::create_directories(p, ec);
             return p;
@@ -147,6 +152,10 @@ namespace wry {
 
     std::filesystem::path saves_directory() {
         return saves_dir();
+    }
+
+    void set_saves_directory(std::filesystem::path directory) {
+        g_saves_override = std::move(directory);
     }
 
     World* restart_game() {

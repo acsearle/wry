@@ -262,6 +262,7 @@ namespace wry {
             const bool known = dump_record_as<World>(d, p, "World")
                 || dump_record_as<Machine>(d, p, "Machine")
                 || dump_record_as<Spawner>(d, p, "Spawner")
+                || dump_record_as<Ship>(d, p, "Ship")
                 || dump_record_as<Source>(d, p, "Source")
                 || dump_record_as<Sink>(d, p, "Sink")
                 || dump_record_as<Counter>(d, p, "Counter")

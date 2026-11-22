@@ -2,6 +2,12 @@
 
 Notes on finished todo items, moved here from docs/todo.md so that todo.md holds only what is still to do.  Each note sits under the same section heading it had in todo.md, with the item it finished; where an item was only partly done, todo.md keeps the remainder and points here.  Decisions recorded on decisions_2026-11-08.md are noted beside the items they settle.  Newest sections are appended at the bottom over time.
 
+## Done 2026-11-22 (branch meshes)
+
+### Hazards
+- Tests and every offscreen/GUI session wrote into the real ~/Desktop/assets/saves, and the session logs keep only the newest ten, so scripted runs rotated real logs out.
+  - DONE 2026-11-22: `--saves DIR` (core/main.mm, io/save.{hpp,cpp} set_saves_directory) keeps saves and session logs in DIR; `--test-only` without it uses a fresh directory under the system's temporary one, removed at exit (the Debug suite passes there and leaves the real directory untouched).  `dump` now names a Ship (it printed "? (type tag ...)").  OPEN (todo.md): the smoke scripts and wry_mcp.py do not pass `--saves` yet
+
 ## Moved 2026-11-09
 
 ### Things to build

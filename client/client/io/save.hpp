@@ -89,6 +89,11 @@ std::vector<std::string> enumerate_games();
 // them (game/session_log.hpp)
 std::filesystem::path saves_directory();
 
+// Keep the saves (and the session logs) in `directory` instead of the
+// cwd's saves/ (--saves DIR; a temporary directory under --test-only).
+// For main, before any other thread starts: nothing synchronizes it.
+void set_saves_directory(std::filesystem::path directory);
+
 } // namespace wry::sim
 
 #endif /* save_hpp */

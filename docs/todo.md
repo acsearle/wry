@@ -11,7 +11,7 @@
 
 ## Hazards found 2026-11-12
 - Transport: a kicked connection's reader can still queue a few Messages after the kick (a recv already past its readiness completes; transport.cpp kick_connection).  Decide whether consumers should drop messages from a kicked connection (check `kicked` in events(), or a stop check after recv)
-- Tests and every offscreen/GUI session write into the real ~/Desktop/assets/saves (main.mm chdirs to the hard-coded assets path; saves_dir has a TODO for a per-user location).  Session logs keep only the newest 10, so scripted runs rotate real session logs out: an agent's 10 offscreen runs on 2026-11-12 deleted antony's session-20261111-161742, -20261112-085535, -20261112-090807.  Give tests and driven runs their own saves directory (e.g. --saves DIR, defaulting to a temp dir under --offscreen / --test-only)
+- Driven runs still write into the real ~/Desktop/assets/saves unless given `--saves DIR` (built 2026-11-22; see done.md): wry_smoke.py, wry_net_smoke.py and wry_mcp.py do not pass it yet, and a windowed session's background suite still uses the real directory
 - ~21 stale .savetmp.* files in assets/saves from June/July crashes: harmless (never listed), could be swept at startup
 - Debug --test-only still prints ~2.8k "save: ... refusing to load" lines from the save fuzz tests
 

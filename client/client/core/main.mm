@@ -156,6 +156,13 @@ int main(int argc, const char** argv) {
     //       end-to-end runs that want the game alone (the smoke scripts) or
     //       a quicker start.  Ignored with --test-only.
     //
+    //   --saves DIR
+    //       Keep saves and session logs in DIR rather than the assets
+    //       folder's saves/, so a driven run leaves the player's alone
+    //       (the session logs keep only the newest ten).  --test-only
+    //       without it uses a fresh directory under the system's
+    //       temporary one, removed at exit.
+    //
     //   --control-socket [PATH], --host [PORT], --join ADDRESS:PORT,
     //   --skip-splash, --settings DIR
     //       (read by GuiContext::configure_from_arguments)
@@ -165,6 +172,7 @@ int main(int argc, const char** argv) {
     bool headless = false;
     bool offscreen = false;
     bool no_tests = false;
+    std::filesystem::path saves_override;
     std::string_view test_filter;
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
@@ -180,6 +188,9 @@ int main(int argc, const char** argv) {
             offscreen = true;
         } else if (a == "--no-tests") {
             no_tests = true;
+        } else if (a == "--saves") {
+            if (i + 1 < argc && argv[i+1][0] != '-')
+                saves_override = std::filesystem::absolute(argv[++i]);
         }
     }
 
@@ -187,6 +198,16 @@ int main(int argc, const char** argv) {
         install_driven_mode_signal_handlers();
 
     std::filesystem::current_path("/Users/antony/Desktop/assets/");
+
+    // The suite alone never touches the player's saves
+    std::filesystem::path saves_temporary;
+    if (saves_override.empty() && test_only) {
+        saves_temporary = std::filesystem::temp_directory_path()
+            / ("wry-saves-" + std::to_string((long)getpid()));
+        saves_override = saves_temporary;
+    }
+    if (!saves_override.empty())
+        wry::set_saves_directory(saves_override);
 
     // The presentation tables (terrain and matter names and colours, the
     // draft opcode help) from the text assets the build copies into the
@@ -459,6 +480,10 @@ int main(int argc, const char** argv) {
     wry::collector_cancel();
     collector_thread.join();
     printf("main is done\n");
+    if (!saves_temporary.empty()) {
+        std::error_code ec;
+        std::filesystem::remove_all(saves_temporary, ec);
+    }
     return EXIT_SUCCESS;
     
 } // int main(int argc, char** argv)
