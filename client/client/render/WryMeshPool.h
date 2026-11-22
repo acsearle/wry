@@ -129,9 +129,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 // The pool and its material table, made from a MeshPoolData: the
 // textures come through the context's cache (one per image file and
-// colour space, shared with anything else that loads the file).  An
-// image that is missing or not a PNG is left out with a warning (the
-// material gets the neutral map).
+// colour space, -materialTextureFromFile:: straight alpha, sRGB for base
+// colour and emissive, linear for the rest).  An image that is missing
+// or that libpng refuses is left out with a warning (the material gets
+// the neutral map).
 @interface WryMeshLibrary : NSObject
 
 - (instancetype)initWithContext:(WryRenderContext*)context
@@ -143,6 +144,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 // The id of the mesh of that name (MeshPoolData::names), or -1
 - (int)meshNamed:(const std::string&)name;
+
+// Whether every image the materials name has the modification time it
+// had when the library was made (a missing one: still missing)
+- (BOOL)imagesUnchanged;
 
 // The bytes the pool's buffers hold on the GPU (the textures are the
 // context cache's own entries)

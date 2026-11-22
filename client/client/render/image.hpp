@@ -8,6 +8,8 @@
 #ifndef image_hpp
 #define image_hpp
 
+#include <optional>
+#include <string>
 #include <cstdlib>
 #include <utility>
 
@@ -70,6 +72,10 @@ namespace wry {
 
 
     matrix<RGBA8Unorm_sRGB> from_png(StringView);
+    // The same, but a file that is missing or that libpng refuses comes
+    // back as nothing, with libpng's message in `error` (if given),
+    // where from_png aborts
+    std::optional<matrix<RGBA8Unorm_sRGB>> try_from_png(const char* path, std::string* error = nullptr);
     void to_png(matrix<RGBA8Unorm_sRGB> const&, StringView);
     
     matrix<float4> multiply_alpha(const matrix<RGBA8Unorm_sRGB>& source);

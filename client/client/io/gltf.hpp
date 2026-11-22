@@ -29,13 +29,22 @@
 //  from the UVs (or any perpendicular when there are none); no TEXCOORD_0
 //  gives (0, 0); a primitive without a material gets the default one.
 //
-//  What is not read: cameras, lights, animations, skins and morph targets
-//  (a skinned mesh is taken in its bind pose), texture samplers and
+//  What is not read.  Ignored without a word: cameras, lights,
+//  animations, and texture samplers (the renderer has its own:
+//  trilinear, repeating).  Skipped with a warning: skins and morph
+//  targets (a skinned mesh is taken in its bind pose), texture
 //  transforms, texture coordinate sets past the first, embedded images
-//  (an image must be a file beside the glTF, named by URI), compressed
-//  geometry, and primitives that are not triangle lists.  Each is skipped
-//  with a warning, except a file that requires an extension this does not
-//  know, which is refused.
+//  (an image must be a file beside the glTF, named by URI), Draco
+//  geometry, primitives that are not triangle lists, and material
+//  extensions past emissive strength and clear-coat.  Refused: a file
+//  that requires an extension this does not know, a file with a sparse
+//  accessor, and a file whose buffers, views or accessors do not fit
+//  inside one another (checked here, before the parser's own validation,
+//  which trusts sizes it should not).
+//
+//  A file is untrusted input: whatever its bytes, the result is nothing
+//  or a Model that keeps the promises on its members below, and no read
+//  leaves the file's buffers.
 //
 //  The parser is cgltf (io/cgltf.h, MIT).  Nothing here touches Metal or
 //  decodes an image, so a file can be read on any thread.
@@ -96,6 +105,12 @@ namespace wry::gltf {
         std::vector<std::filesystem::path> images;
         std::vector<std::string> warnings;
     };
+
+    // `text` with every byte that is not part of well-formed UTF-8, and
+    // every control character, replaced by '?': names and paths from a
+    // file, made fit to show (Material::name, the warnings and the errors
+    // already are)
+    std::string utf8_clean(std::string text);
 
     // Read `path` (.gltf with its .bin beside it, or .glb).  Nothing on
     // failure, with the reason in `error` if given.

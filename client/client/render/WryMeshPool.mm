@@ -8,6 +8,8 @@
 #import "WryMeshPool.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <utility>
 
 #import "WryRenderContext.h"
 
@@ -212,6 +214,13 @@
 
 @implementation WryMeshLibrary {
     std::vector<std::string> _names;
+    std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> _imageStamps;
+}
+
+static std::filesystem::file_time_type WryStampOf(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(path, ec);
+    return ec ? std::filesystem::file_time_type::min() : stamp;
 }
 
 - (instancetype)initWithContext:(WryRenderContext*)context
@@ -220,6 +229,10 @@
 {
     if ((self = [super init])) {
         _names = data.names;
+        // Before the textures are made: an image rewritten while they
+        // are being made then shows as changed
+        for (const std::filesystem::path& image : data.images)
+            _imageStamps.emplace_back(image, WryStampOf(image));
         _pool = [[WryMeshPool alloc] initWithDevice:context.device data:data];
         auto warn = [&](std::string text) {
             if (warnings)
@@ -231,25 +244,14 @@
             if ((image < 0) || ((std::size_t)image >= data.images.size()))
                 return nil;
             const std::filesystem::path& path = data.images[(std::size_t)image];
-            std::string extension = path.extension().string();
-            std::transform(extension.begin(), extension.end(), extension.begin(),
-                           [](unsigned char c) { return (char)std::tolower(c); });
-            std::error_code ec;
-            if (extension != ".png") {
-                warn(path.string() + ": only PNG images are read; the material goes without");
-                return nil;
-            }
-            if (!std::filesystem::is_regular_file(path, ec)) {
-                warn(path.string() + ": no such image; the material goes without");
-                return nil;
-            }
-            // The loaders take a resource name: the path less its extension
-            std::filesystem::path stem = path;
-            stem.replace_extension();
-            return [context newMipmappedTextureFromResource:[NSString stringWithUTF8String:stem.c_str()]
-                                                     ofType:@"png"
-                                            withPixelFormat:(srgb ? MTLPixelFormatRGBA8Unorm_sRGB
-                                                                  : MTLPixelFormatRGBA8Unorm)];
+            std::string why;
+            id<MTLTexture> made = [context materialTextureFromFile:path
+                                                       pixelFormat:(srgb ? MTLPixelFormatRGBA8Unorm_sRGB
+                                                                         : MTLPixelFormatRGBA8Unorm)
+                                                             error:&why];
+            if (!made)
+                warn(path.string() + ": " + why + "; the material goes without the image");
+            return made;
         };
         std::vector<WryMaterial> materials(data.materials.size());
         for (std::size_t i = 0; i != materials.size(); ++i) {
@@ -298,6 +300,13 @@
         if (_names[i] == name)
             return (int)i;
     return -1;
+}
+
+- (BOOL)imagesUnchanged {
+    for (const auto& [path, stamp] : _imageStamps)
+        if (WryStampOf(path) != stamp)
+            return NO;
+    return YES;
 }
 
 - (NSUInteger)allocatedSize {

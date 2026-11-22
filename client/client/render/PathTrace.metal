@@ -516,7 +516,7 @@ namespace path_trace {
             // double-sided material): lit on the side the ray meets
             const bool back = dot(ng, d) > 0.0f;
             surface.geometric = back ? -ng : ng;
-            surface.normal = pool_shading_normal(back ? -N : N, T, v0.tangent[3], values.tangent_normal);
+            surface.normal = pool_shading_normal(N, T, v0.tangent[3], values.tangent_normal, back);
             surface.albedo = values.albedo;
             surface.roughness = quantize8(values.roughness);
             surface.metallic = quantize8(values.metallic);

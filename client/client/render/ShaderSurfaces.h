@@ -163,12 +163,16 @@ namespace deferred {
     // The shading normal from the interpolated vertex normal and tangent
     // (each unit at the vertices, not renormalized: the frame a +Y-up
     // tangent-space map was baked against), the tangent's handedness and
-    // the map's normal.  `N` already faces the viewer's side.
-    static inline float3 pool_shading_normal(float3 N, float3 T, float handedness, float3 tangent_normal) {
+    // the map's normal.  `N` is the front face's; a back face (of a
+    // double-sided material, or met by a light or shadow ray) gets the
+    // front's shading normal reversed, glTF's rule, so a bump seen from
+    // behind is the same bump.
+    static inline float3 pool_shading_normal(float3 N, float3 T, float handedness, float3 tangent_normal, bool back) {
         float3 B = cross(N, T) * handedness;
         float3 n = T * tangent_normal.x + B * tangent_normal.y + N * tangent_normal.z;
         float l = length(n);
-        return (l > 0.0f) ? n / l : normalize(N);
+        n = (l > 0.0f) ? n / l : normalize(N);
+        return back ? -n : n;
     }
 
     // ---- Thickened symbols: the field and the march (the note above

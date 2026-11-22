@@ -176,9 +176,10 @@ frame.
    handful of single-level pixels.  Clean under Metal API and shader
    validation; Debug and Release suites pass.
    Left for stage 4: a double-sided material is not yet seen from behind
-   by the path tracer's primary rays; base-colour textures are still
-   loaded premultiplied (wrong at a cut-out's edge); nothing ships with
-   a cut-out, emissive or clear-coat material to exercise those paths.
+   by the path tracer's primary rays, nor a cut-out's holes by any of its
+   rays; nothing ships with a cut-out, emissive or clear-coat material to
+   exercise those paths.  (Material images were premultiplied as first
+   built; the review's fixes load them straight.)
 4. **Material features**: the factors, one occlusion-roughness-metallic
    map, alpha mask and cutoff, double-sided, emissive, clear-coat.
 5. **A mesh catalog.**  DONE 2026-11-22 (ahead of stage 4, whose test
@@ -209,9 +210,10 @@ frame.
   asset cache already holds.  Shared tiling materials, vertex colour and
   palettes (as the ship uses) before unique bakes; compressed formats
   later.
-- The world-map quad draws through the mesh G-buffer pipeline with its own
-  per-frame vertices and its own fragment function (nearest sampling); it
-  is not a pool mesh.
+- The world-map quad is not a pool mesh: it has its own pipeline
+  (`deferred::vertex_function` over MeshVertex with
+  `map_fragment_function`, nearest sampling), its own per-frame vertices
+  and six classically bound maps.
 - `MeshInstanced.metallic`, `.roughness` and `.emissive` are read by no
   shader.
 - An instance's transform must not mirror: the winding and the tangent's
@@ -241,6 +243,61 @@ Metal state and lifetime; the path tracer; build variants, tests and docs),
 and each finding is then re-traced by a second agent told to refute it.
 Only what survives is acted on.
 
+- **Stage 3** (460c0a2, b652d86), 2026-11-22, with lenses of its own
+  (the loader as a parser of untrusted input; conventions and maths end
+  to end from the Python writer to both renderers; Metal layout and
+  lifetime; build, tests and docs).  The layouts of PoolVertex and
+  MeshMaterial, the axis turn, the normal transform under mirrored and
+  non-uniform nodes, the tangent frame against the old OBJ path's, and
+  the raster / path tracer agreement on the front face all traced sound.
+  Kept and fixed (in the commit after the catalog's):
+  - cgltf's validation is not a bounds check: its size arithmetic wraps,
+    it never looks at a view's stride or a sparse accessor's count, and
+    it reads sparse index data before checking the view lies in its
+    buffer.  A crafted file could pass it and read far outside the
+    buffer.  `gltf::parse` now checks, by division, that every view lies
+    in its buffer and every accessor in its view, refuses unusable
+    strides and misaligned data, and refuses sparse accessors outright,
+    all before cgltf_validate runs.  Tested with a wrapping stride, an
+    odd stride, a legitimate stride, an accessor past its view, a view
+    past its buffer and a sparse accessor.
+  - The "every truncation" test did not test what it said: the GLB
+    header's length refused every cut first.  It now also patches the
+    container to agree with each cut.
+  - A back face's shading normal was the front frame turned about the
+    tangent, not the front's normal reversed (glTF's rule).  Latent: no
+    double-sided material shipped.
+  - Tangent handedness is taken per triangle (from its first vertex),
+    but the tangent builders gave one w per welded vertex, so a vertex
+    shared across a mirrored UV seam gave some triangle the wrong
+    bitangent sign.  Both builders (gltf.cpp and tools/gltf_write.py)
+    now split such vertices, and the loader warns about a file whose own
+    tangents disagree within a triangle.  That warning then found real
+    seams in the converted furnace and mine, re-converted since.
+  - A warning quoting a name with bytes that are not UTF-8 would have
+    thrown where the scene posts it to the floating log.  Names, warnings
+    and errors are cleaned in the loader (`gltf::utf8_clean`) and again
+    where the scene shows them.
+  - The library's cache key lacked the material images' modification
+    times (an edited PNG was not picked up by the next scene) and
+    trusted a preloaded model read before the file's time was taken.
+    A cache hit is now checked against the images' times, and a
+    preloaded model carries the times its files had when read
+    (`AssetPreload::take_model` gives nothing if they have moved).
+  - Material images were loaded premultiplied, and a damaged .png
+    aborted where the header promised a warning.  They load straight
+    through `-materialTextureFromFile:` (kernel mips; `try_from_png`
+    reports instead of aborting).  Mips of the container's maps changed
+    slightly with the filter.
+  - The model's vectors were reserved to exact sizes per primitive
+    (quadratic copying) and only a primitive, not a file, was capped.
+  - Docs and comments that still named the old path; an unused texture
+    load; gaps in the tests (two primitives under a mirroring parent
+    with TANGENT and COLOR_0, a second scene, a double-sided mesh
+    through `add(name, model)`), now covered.
+  Not done: a mirrored instance transform is still assumed absent
+  (noted under "Notes"); `gltf.hpp` now says plainly that cameras,
+  lights, animations and samplers are ignored without a warning.
 - **Stage 2** (3070fd4), 2026-11-22: no defect in the bindless path
   (argument-buffer layout, `useResources` in both render passes and the
   compute pass, the float round trip of the material id, the restart key,

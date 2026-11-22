@@ -211,8 +211,6 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
     id<MTLTexture> _black;
     id<MTLTexture> _white;
     id<MTLTexture> _blue;
-    id<MTLTexture> _darkgray;
-    id<MTLTexture> _orange;
 
     // Terrain material atlases (assets/terrain/): 4 material rows indexed
     // by wry::Terrain x 4 variant columns of 256 px PBR tiles, with a
@@ -316,8 +314,14 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
     preload->symbol_atlas(wry::path_for_resource("assets_tile_nocaption", "png"));
     preload->image(wry::path_for_resource("assets", "png"), false);
     for (const char* name : {"terrain/Terrain_Albedo", "terrain/Terrain_NormalGL", "terrain/Terrain_ORM",
-                             "day", "sandbox_photo", "Container20_AO", "Container20_Normal", "testpattern"})
+                             "day"})
         preload->image(wry::path_for_resource(name, "png"), true);
+    // The mesh materials' larger maps, straight as
+    // -materialTextureFromFile: takes them (which maps the meshes name is
+    // only known once their files are read: this list is a guess that
+    // costs only speed when wrong)
+    for (const char* name : {"sandbox_photo", "Container20_AO", "Container20_Normal", "testpattern"})
+        preload->image(wry::path_for_resource(name, "png"), false);
     // Every mesh of the catalog (assets/meshes.json)
     for (wry::MeshEntry const& entry : wry::presentation().mesh.meshes)
         preload->model(std::string(entry.file.chars.data(), entry.file.chars.size()));
@@ -735,9 +739,6 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
             _blue = [_ctx sharedTextureFromResource:@"blue"
                                              ofType:@"png"
                                     withPixelFormat:MTLPixelFormatRGBA8Unorm];
-            _darkgray = [_ctx sharedTextureFromResource:@"gray_sRGB" ofType:@"png" withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
-            //_darkgray = [_ctx newTextureFromResource:@"darkgray" ofType:@"png"];
-            _orange = [_ctx sharedTextureFromResource:@"orange" ofType:@"png" withPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
 
         }
 
@@ -794,7 +795,8 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
             // scenes share it.  The key names every mesh file and its
             // buffer file with their modification times, so an edited
             // mesh rebuilds the library at the next scene (the old one
-            // stays cached: nothing evicts).  The materials' images are
+            // stays cached: nothing evicts), and a hit is checked against
+            // the modification times of the images its materials name.  The materials' images are
             // the context's cached textures.  The meshes are the
             // catalog's (assets/meshes.json), in its order (the raster
             // passes draw in it, and the path tracer's image depends on
@@ -815,6 +817,14 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
                                   [_ctx assetKeyForResource:resource ofType:@"bin" recipe:@"mesh"]];
             }
             WryMeshLibrary* library = _ctx.assetCache[key];
+            if (library && ![library imagesUnchanged]) {
+                // A material's image changed on disk: make the library
+                // again.  The old one is never freed (frames in flight
+                // may read its table), so it stays in the cache under a
+                // key of its own
+                _ctx.assetCache[[NSString stringWithFormat:@"%@|superseded %p", key, library]] = library;
+                library = nil;
+            }
             if (!library) {
                 wry::MeshPoolData data;
                 std::vector<std::string> problems;
@@ -845,8 +855,11 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
                 library = [[WryMeshLibrary alloc] initWithContext:_ctx data:data warnings:&problems];
                 _ctx.assetCache[key] = library;
                 for (const std::string& problem : problems) {
-                    NSLog(@"mesh library: %s", problem.c_str());
-                    _model->_gui.append_log(wry::StringView(problem.c_str()), std::chrono::seconds(15));
+                    // (a problem quotes names and paths from the files:
+                    // made text before anything takes it as text)
+                    const std::string text = wry::gltf::utf8_clean(problem);
+                    NSLog(@"mesh library: %s", text.c_str());
+                    _model->_gui.append_log(wry::StringView(text.c_str()), std::chrono::seconds(15));
                 }
             }
             _meshPool = library.pool;
@@ -2613,8 +2626,7 @@ static simd_float4x4 WryPlacedMeshTransform(const WryPlacedMesh& placed, simd_fl
                 // the heading.  It hovers: its underside clears a tile on
                 // the board by a hair, so the tiles it drives over slide
                 // under it rather than through it (its shadow shows the
-                // gap).  The truck mesh (_truck_mesh) is no longer
-                // instanced.
+                // gap).
                 const float token_lift = slab_thickness + 0.015f;
                 {
                     const float thickness = _model->_token_height * texels_per_unit;

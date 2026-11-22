@@ -26,6 +26,39 @@
 
 namespace wry::gltf {
 
+    // Well-formed UTF-8 as the Unicode standard's table 3-7 has it (no
+    // overlong forms, no surrogates, nothing past U+10FFFF)
+    std::string utf8_clean(std::string text) {
+        auto in = [](unsigned char c, unsigned lo, unsigned hi) { return (c >= lo) && (c <= hi); };
+        const std::size_t n = text.size();
+        for (std::size_t i = 0; i < n;) {
+            const unsigned char c = (unsigned char)text[i];
+            auto at = [&](std::size_t k) { return (i + k < n) ? (unsigned char)text[i + k] : (unsigned char)0; };
+            std::size_t length = 0;
+            if (c < 0x80) {
+                if ((c < 0x20) || (c == 0x7F))
+                    text[i] = '?';
+                ++i;
+                continue;
+            } else if (in(c, 0xC2, 0xDF)) {
+                length = in(at(1), 0x80, 0xBF) ? 2 : 0;
+            } else if (in(c, 0xE0, 0xEF)) {
+                const unsigned lo = (c == 0xE0) ? 0xA0 : 0x80, hi = (c == 0xED) ? 0x9F : 0xBF;
+                length = (in(at(1), lo, hi) && in(at(2), 0x80, 0xBF)) ? 3 : 0;
+            } else if (in(c, 0xF0, 0xF4)) {
+                const unsigned lo = (c == 0xF0) ? 0x90 : 0x80, hi = (c == 0xF4) ? 0x8F : 0xBF;
+                length = (in(at(1), lo, hi) && in(at(2), 0x80, 0xBF) && in(at(3), 0x80, 0xBF)) ? 4 : 0;
+            }
+            if (length) {
+                i += length;
+            } else {
+                text[i] = '?';
+                ++i;
+            }
+        }
+        return text;
+    }
+
     namespace {
 
         struct Vec3 {
@@ -60,9 +93,11 @@ namespace wry::gltf {
         Vec3 turned(Vec3 a) { return {a.x, -a.z, a.y}; }
 
         // The same warning is kept once, and no file gets to fill memory
-        // with them
+        // with them.  A warning quotes names from the file, so it is
+        // cleaned: whoever shows it needs text
         void warn(Model& model, std::string text) {
             constexpr std::size_t kMost = 64;
+            text = utf8_clean(std::move(text));
             if (model.warnings.size() >= kMost)
                 return;
             if (std::find(model.warnings.begin(), model.warnings.end(), text) != model.warnings.end())
@@ -122,7 +157,7 @@ namespace wry::gltf {
         Material material_of(Model& model, const cgltf_material& m,
                              const std::filesystem::path& directory, std::size_t index) {
             Material out;
-            out.name = m.name ? std::string(m.name) : ("#" + std::to_string(index));
+            out.name = m.name ? utf8_clean(m.name) : ("#" + std::to_string(index));
             if (m.has_pbr_metallic_roughness) {
                 const cgltf_pbr_metallic_roughness& pbr = m.pbr_metallic_roughness;
                 for (int i = 0; i != 4; ++i)
@@ -183,48 +218,112 @@ namespace wry::gltf {
         // Per-vertex tangents from the UVs (v down, as the file has
         // them): xyz along +u, perpendicular to the normal; w so that
         // w * cross(normal, tangent) points up the image (v decreasing).
-        // Each triangle's dP/du and dP/dv go to its corners weighted by
-        // its area; a vertex no triangle gives a direction gets any
-        // perpendicular and w = +1.
-        void tangents_from_uvs(const std::vector<Vec3>& positions, const std::vector<Vec3>& normals,
-                               const std::vector<float>& uvs, const std::vector<std::uint32_t>& indices,
+        // Each triangle's dP/du goes to its corners weighted by its area;
+        // a vertex no triangle gives a direction gets any perpendicular
+        // and w = +1.
+        //
+        // w is a triangle's property (whether its UVs are mirrored), and
+        // the renderers take it per triangle, from its first vertex.  So
+        // a vertex shared by triangles of both kinds is split: the
+        // mirrored triangles get a copy of it (appended to every vertex
+        // array, `colors` if not empty), and after this every triangle's
+        // three corners carry one w.
+        void tangents_from_uvs(std::vector<Vec3>& positions, std::vector<Vec3>& normals,
+                               std::vector<float>& uvs, std::vector<float>& colors,
+                               std::vector<std::uint32_t>& indices,
                                std::vector<float>& tangents) {
             const std::size_t n = positions.size();
-            std::vector<Vec3> T(n), B(n);
-            if (!uvs.empty()) {
-                for (std::size_t i = 0; i + 3 <= indices.size(); i += 3) {
-                    const std::uint32_t a = indices[i], b = indices[i + 1], c = indices[i + 2];
+            // [0]: triangles whose frame is right-handed (w = +1); [1]: mirrored
+            std::vector<Vec3> T[2] = {std::vector<Vec3>(n), std::vector<Vec3>(n)};
+            std::vector<char> used[2] = {std::vector<char>(n, 0), std::vector<char>(n, 0)};
+            // per triangle: 0 or 1 as above, or 2 for one whose UVs give no frame
+            std::vector<char> kind(indices.size() / 3, 2);
+            for (std::size_t i = 0; i + 3 <= indices.size(); i += 3) {
+                const std::uint32_t a = indices[i], b = indices[i + 1], c = indices[i + 2];
+                bool framed = false;
+                if (!uvs.empty()) {
                     const Vec3 e1 = positions[b] - positions[a], e2 = positions[c] - positions[a];
                     // v up the image
                     const float du1 = uvs[2 * b] - uvs[2 * a], dv1 = -(uvs[2 * b + 1] - uvs[2 * a + 1]);
                     const float du2 = uvs[2 * c] - uvs[2 * a], dv2 = -(uvs[2 * c + 1] - uvs[2 * a + 1]);
                     const float det = du1 * dv2 - du2 * dv1;
-                    if (!(std::fabs(det) > 1e-20f))
-                        continue;
-                    const Vec3 t = normalized((e1 * dv2 - e2 * dv1) * (1.0f / det), Vec3{});
-                    const Vec3 s = normalized((e2 * du1 - e1 * du2) * (1.0f / det), Vec3{});
-                    const float weight = length(cross(e1, e2));
-                    if (!finite(t) || !finite(s) || !std::isfinite(weight))
-                        continue;
-                    for (std::uint32_t k : {a, b, c}) {
-                        T[k] = T[k] + t * weight;
-                        B[k] = B[k] + s * weight;
+                    if (std::fabs(det) > 1e-20f) {
+                        const Vec3 t = normalized((e1 * dv2 - e2 * dv1) * (1.0f / det), Vec3{});
+                        const Vec3 s = normalized((e2 * du1 - e1 * du2) * (1.0f / det), Vec3{});
+                        const Vec3 face = cross(e1, e2);
+                        const float weight = length(face);
+                        if (finite(t) && finite(s) && std::isfinite(weight) && (weight > 0.0f)
+                            && (length(t) > 0.5f) && (length(s) > 0.5f)) {
+                            // The triangle's own handedness, against its own face
+                            const int k = (dot(cross(face, t), s) < 0.0f) ? 1 : 0;
+                            kind[i / 3] = (char)k;
+                            for (std::uint32_t v : {a, b, c}) {
+                                T[k][v] = T[k][v] + t * weight;
+                                used[k][v] = 1;
+                            }
+                            framed = true;
+                        }
                     }
                 }
+                // A triangle whose UVs give no frame counts as
+                // right-handed (and adds no direction), so that its
+                // corners still agree on w
+                if (!framed)
+                    for (std::uint32_t v : {a, b, c})
+                        used[0][v] = 1;
             }
-            tangents.resize(4 * n);
-            for (std::size_t i = 0; i != n; ++i) {
+            // A vertex both kinds use: the mirrored triangles get a copy
+            std::vector<std::uint32_t> copy(n, 0xFFFFFFFFu);
+            for (std::size_t i = 0; i + 3 <= indices.size(); i += 3) {
+                if (kind[i / 3] != 1)
+                    continue;
+                for (std::size_t c = 0; c != 3; ++c) {
+                    const std::uint32_t v = indices[i + c];
+                    if (!used[0][v])
+                        continue;
+                    if (copy[v] == 0xFFFFFFFFu) {
+                        copy[v] = (std::uint32_t)positions.size();
+                        positions.push_back(positions[v]);
+                        normals.push_back(normals[v]);
+                        if (!uvs.empty())
+                            for (std::size_t k = 0; k != 2; ++k)
+                                uvs.push_back(uvs[2 * v + k]);
+                        if (!colors.empty())
+                            for (std::size_t k = 0; k != 4; ++k)
+                                colors.push_back(colors[4 * v + k]);
+                    }
+                    indices[i + c] = copy[v];
+                }
+            }
+            const std::size_t total = positions.size();
+            // The copies are the mirrored kind's; an original is the
+            // right-handed kind's if any such triangle uses it
+            std::vector<std::uint32_t> source(total);
+            std::vector<char> mirrored(total, 0);
+            for (std::size_t v = 0; v != n; ++v) {
+                source[v] = (std::uint32_t)v;
+                mirrored[v] = (char)(!used[0][v] && used[1][v]);
+                if (copy[v] != 0xFFFFFFFFu) {
+                    source[copy[v]] = (std::uint32_t)v;
+                    mirrored[copy[v]] = 1;
+                }
+            }
+            tangents.resize(4 * total);
+            for (std::size_t i = 0; i != total; ++i) {
                 const Vec3 nn = normals[i];
-                const Vec3 raw = T[i] - nn * dot(nn, T[i]);
+                const Vec3 sum = T[mirrored[i] ? 1 : 0][source[i]];
+                const Vec3 raw = sum - nn * dot(nn, sum);
                 const bool have = length(raw) > 1e-12f;
                 const Vec3 t = have ? normalized(raw, perpendicular(nn)) : perpendicular(nn);
-                const float w = (have && (dot(cross(nn, t), B[i]) < 0.0f)) ? -1.0f : 1.0f;
                 tangents[4 * i] = t.x;
                 tangents[4 * i + 1] = t.y;
                 tangents[4 * i + 2] = t.z;
-                tangents[4 * i + 3] = w;
+                tangents[4 * i + 3] = (have && mirrored[i]) ? -1.0f : 1.0f;
             }
         }
+
+        // The most vertices or indices one file may have
+        constexpr std::size_t kMostElements = std::size_t{1} << 26;
 
         const cgltf_accessor* attribute_of(const cgltf_primitive& p, cgltf_attribute_type type) {
             for (cgltf_size i = 0; i != p.attributes_count; ++i)
@@ -263,8 +362,7 @@ namespace wry::gltf {
             // No file of ours comes near this; one that claims more (an
             // accessor with no buffer behind it can claim anything) is
             // not given the memory
-            constexpr std::size_t kMost = std::size_t{1} << 26;
-            if ((position_accessor->count > kMost) || (primitive.indices && (primitive.indices->count > kMost))) {
+            if ((position_accessor->count > kMostElements) || (primitive.indices && (primitive.indices->count > kMostElements))) {
                 warn(model, where + ": more than 2^26 vertices or indices; skipped");
                 return;
             }
@@ -421,16 +519,31 @@ namespace wry::gltf {
                 uvs = std::move(flat_uvs);
                 colors = std::move(flat_colors);
             }
-            if (tangents.empty())
-                tangents_from_uvs(positions, normals, uvs, indices, tangents);
+            if (tangents.empty()) {
+                tangents_from_uvs(positions, normals, uvs, colors, indices, tangents);
+            } else {
+                // The file's: the renderers take w per triangle, so its
+                // corners should agree (an exporter splits a vertex where
+                // the UVs mirror)
+                for (std::size_t i = 0; i + 3 <= indices.size(); i += 3) {
+                    const float w = tangents[4 * indices[i] + 3];
+                    if ((tangents[4 * indices[i + 1] + 3] != w) || (tangents[4 * indices[i + 2] + 3] != w)) {
+                        warn(model, where + ": a triangle's corners disagree on the tangent's handedness; "
+                             "its first vertex's is used");
+                        break;
+                    }
+                }
+            }
 
+            // A whole file's budget, as one primitive's above (the
+            // vectors grow geometrically: no reserve to exact sizes here,
+            // which would copy the model so far for every primitive)
             const std::size_t count = positions.size();
-            if ((model.vertices.size() + count > 0xFFFFFFFFull) || (model.indices.size() + indices.size() > 0xFFFFFFFFull)) {
-                warn(model, where + ": the file has more vertices or indices than 32 bits index; skipped");
+            if ((model.vertices.size() + count > kMostElements) || (model.indices.size() + indices.size() > kMostElements)) {
+                warn(model, where + ": the file passes 2^26 vertices or indices; skipped");
                 return;
             }
             const std::uint32_t base = (std::uint32_t)model.vertices.size();
-            model.vertices.reserve(model.vertices.size() + count);
             for (std::size_t i = 0; i != count; ++i) {
                 Vertex v = {};
                 const Vec3 p = turned(positions[i]);
@@ -451,7 +564,6 @@ namespace wry::gltf {
                 v.material = material;
                 model.vertices.push_back(v);
             }
-            model.indices.reserve(model.indices.size() + indices.size());
             for (std::uint32_t i : indices)
                 model.indices.push_back(base + i);
         }
@@ -474,7 +586,7 @@ namespace wry::gltf {
                                std::string* error) {
         auto fail = [&](std::string text) -> std::optional<Model> {
             if (error)
-                *error = std::move(text);
+                *error = utf8_clean(std::move(text));
             return std::nullopt;
         };
         // cgltf reads a .glb's binary chunk in place, as 16- and 32-bit
@@ -495,27 +607,42 @@ namespace wry::gltf {
         result = cgltf_load_buffers(&options, data, beside.c_str());
         if (result != cgltf_result_success)
             return fail(std::string("glTF buffers: ") + result_text(result));
-        // cgltf (its validation included) reads accessor data through
-        // pointers of the component's type, so data at an address that is
-        // not a multiple of the component's size (which the format
-        // forbids, and a damaged file can have) is refused first
+        // cgltf reads accessor data through pointers of the component's
+        // type and trusts sizes its own validation computes with
+        // arithmetic that can wrap (and that never looks at a view's
+        // stride, or a sparse accessor's count, before reading through
+        // them).  So before cgltf_validate, which itself reads index
+        // data: every view lies in its buffer, every accessor's elements
+        // lie in its view (by division, not multiplication), strides are
+        // sane, data is aligned for its component, and a file with a
+        // sparse accessor is refused (nothing we make has one)
         {
-            auto misaligned = [](const cgltf_buffer_view* view, cgltf_size offset, cgltf_component_type type) {
-                if (!view || !view->buffer || !view->buffer->data)
-                    return false;
-                const cgltf_size size = cgltf_component_size(type);
-                const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(view->buffer->data)
-                    + view->offset + offset;
-                return (size > 1) && ((address % size) != 0);
-            };
+            for (cgltf_size i = 0; i != data->buffer_views_count; ++i) {
+                const cgltf_buffer_view& v = data->buffer_views[i];
+                if (!v.buffer || (v.offset > v.buffer->size) || (v.size > v.buffer->size - v.offset))
+                    return fail("glTF: a buffer view lies outside its buffer");
+            }
             for (cgltf_size i = 0; i != data->accessors_count; ++i) {
                 const cgltf_accessor& a = data->accessors[i];
-                bool bad = misaligned(a.buffer_view, a.offset, a.component_type);
                 if (a.is_sparse)
-                    bad = bad || misaligned(a.sparse.indices_buffer_view, a.sparse.indices_byte_offset,
-                                            a.sparse.indices_component_type)
-                        || misaligned(a.sparse.values_buffer_view, a.sparse.values_byte_offset, a.component_type);
-                if (bad)
+                    return fail("glTF: sparse accessors are not read");
+                const cgltf_buffer_view* v = a.buffer_view;
+                if (!v)
+                    continue;       // all zeros, by the format
+                if (!v->buffer->data)
+                    return fail("glTF: an accessor's buffer has no data");
+                const cgltf_size component = cgltf_component_size(a.component_type);
+                const cgltf_size element = cgltf_calc_size(a.type, a.component_type);
+                const cgltf_size stride = a.stride;
+                if (!component || !element || (stride < element) || (stride % component) || (stride > 4096))
+                    return fail("glTF: an accessor's type or stride is not usable");
+                if (a.offset > v->size)
+                    return fail("glTF: an accessor lies outside its buffer view");
+                const cgltf_size room = v->size - a.offset;
+                if (a.count && ((room < element) || ((a.count - 1) > (room - element) / stride)))
+                    return fail("glTF: an accessor lies outside its buffer view");
+                const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(v->buffer->data) + v->offset + a.offset;
+                if (address % component)
                     return fail("glTF: an accessor's data is misaligned");
             }
         }
@@ -562,7 +689,7 @@ namespace wry::gltf {
                 warn(model, "a skinned mesh is read in its bind pose");
             float matrix[16];
             cgltf_node_transform_world(&node, matrix);
-            const std::string mesh_name = node.mesh->name ? std::string(node.mesh->name)
+            const std::string mesh_name = node.mesh->name ? utf8_clean(node.mesh->name)
                 : ("#" + std::to_string(cgltf_mesh_index(data, node.mesh)));
             for (cgltf_size k = 0; k != node.mesh->primitives_count; ++k) {
                 const cgltf_primitive& primitive = node.mesh->primitives[k];
@@ -816,17 +943,269 @@ namespace wry::gltf {
                         return false;
             return (m.indices.size() % 3) == 0;
         };
+        auto put_u32 = [](std::vector<std::uint8_t>& bytes, std::size_t at, std::size_t value) {
+            for (std::size_t i = 0; i != 4; ++i)
+                bytes[at + i] = (std::uint8_t)(value >> (8 * i));
+        };
+        std::size_t json_length = 0;
+        for (std::size_t i = 0; i != 4; ++i)
+            json_length |= (std::size_t)good[12 + i] << (8 * i);
+        const std::size_t bin_data = 12 + 8 + json_length + 8;
         for (std::size_t length = 0; length < good.size(); ++length) {
             // a copy, so a read past the truncation is past the allocation
             std::vector<std::uint8_t> cut(good.begin(), good.begin() + (std::ptrdiff_t)length);
             std::optional<Model> m = parse(cut, "/x", nullptr);
-            require(!m.has_value() || consistent(*m));
+            require(!m.has_value());        // the header's length says more than there is
+            // The same cut, but with the container made to agree with
+            // it (the file's length, and the binary chunk's if the cut
+            // is inside it), so that what refuses it is the check that a
+            // view lies in its buffer, or that the JSON is whole
+            if (length >= 12) {
+                put_u32(cut, 8, length);
+                if (length >= bin_data)
+                    put_u32(cut, bin_data - 8, length - bin_data);
+                m = parse(cut, "/x", nullptr);
+                require(!m.has_value() || consistent(*m));
+                // the binary chunk is 148 bytes whole and the buffer 146:
+                // only a cut that leaves all of the buffer may parse
+                require(!m.has_value() || (length >= bin_data + 146));
+            }
         }
         for (std::size_t at = 0; at < good.size(); at += 3) {
             std::vector<std::uint8_t> bent = good;
             bent[at] ^= 0x55;
             std::optional<Model> m = parse(bent, "/x", nullptr);
             require(!m.has_value() || consistent(*m));
+        }
+        co_return;
+    };
+
+    namespace {
+
+        // A binary chunk built a view at a time, with the JSON for its
+        // views and accessors
+        struct Bin {
+            std::vector<std::uint8_t> bytes;
+            std::string views, accessors;
+            int count = 0;
+
+            // One view and one accessor over `data`; `fields` is the
+            // accessor's (component type, count, type...), `view_fields`
+            // extra fields of the view, each starting with a comma
+            int add(std::vector<std::uint8_t> data, const std::string& fields, const std::string& view_fields = "") {
+                while (bytes.size() % 4)
+                    bytes.push_back(0);
+                views += (count ? "," : "") + std::string("{\"buffer\":0,\"byteOffset\":") + std::to_string(bytes.size())
+                    + ",\"byteLength\":" + std::to_string(data.size()) + view_fields + "}";
+                accessors += (count ? "," : "") + std::string("{\"bufferView\":") + std::to_string(count) + "," + fields + "}";
+                bytes.insert(bytes.end(), data.begin(), data.end());
+                return count++;
+            }
+
+            // The file: `scene` is everything but the buffers, views and
+            // accessors (and ends with a comma)
+            std::vector<std::uint8_t> glb(const std::string& scene) const {
+                return glb_of("{\"asset\":{\"version\":\"2.0\"}," + scene + "\"buffers\":[{\"byteLength\":"
+                              + std::to_string(bytes.size()) + "}],\"bufferViews\":[" + views + "],\"accessors\":["
+                              + accessors + "]}", bytes);
+            }
+        };
+
+        std::vector<std::uint8_t> floats(std::initializer_list<float> values) {
+            std::vector<std::uint8_t> out;
+            put_floats(out, values);
+            return out;
+        }
+
+        const char* const kVec3x3 = "\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"";
+
+    } // namespace
+
+    // Two primitives of one mesh under a mirroring parent node, in the
+    // default scene (a second scene's node is left out): the second
+    // primitive's indices follow the first's vertices, each names its own
+    // material, the file's TANGENT is transformed and its w flipped by
+    // the mirror, COLOR_0 is read as normalized bytes with alpha and as
+    // float rgb, and a primitive without TEXCOORD_0 or TANGENT gets uv 0
+    // and any perpendicular
+    define_test("gltf_two_primitives") {
+        Bin bin;
+        const int position_a = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}), kVec3x3);
+        const int normal = bin.add(floats({0, 1, 0,  0, 1, 0,  0, 1, 0}), kVec3x3);
+        const int tangent = bin.add(floats({1, 0, 0, 1,  1, 0, 0, 1,  1, 0, 0, 1}),
+                                    "\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"");
+        const int uv_a = bin.add(floats({0, 1,  1, 1,  0, 0}), "\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"");
+        const int color_a = bin.add({255, 0, 0, 255,  0, 255, 0, 255,  0, 0, 255, 128},
+                                    "\"componentType\":5121,\"normalized\":true,\"count\":3,\"type\":\"VEC4\"");
+        const int position_b = bin.add(floats({2, 0, 0,  3, 0, 0,  2, 0, -1}), kVec3x3);
+        const int color_b = bin.add(floats({0.5f, 0.25f, 1,  0.5f, 0.25f, 1,  0.5f, 0.25f, 1}), kVec3x3);
+        std::vector<std::uint8_t> index_bytes;
+        put_u16s(index_bytes, {0, 1, 2});
+        const int index_b = bin.add(index_bytes, "\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"");
+        auto n = [](int i) { return std::to_string(i); };
+        const std::string scene =
+            "\"scene\":0,\"scenes\":[{\"nodes\":[0]},{\"nodes\":[2]}],"
+            "\"nodes\":[{\"scale\":[-1,1,1],\"children\":[1]},{\"mesh\":0,\"translation\":[0,0,-5]},"
+            "{\"mesh\":0,\"translation\":[100,0,0]}],"
+            "\"meshes\":[{\"primitives\":["
+            "{\"attributes\":{\"POSITION\":" + n(position_a) + ",\"NORMAL\":" + n(normal) + ",\"TANGENT\":" + n(tangent)
+            + ",\"TEXCOORD_0\":" + n(uv_a) + ",\"COLOR_0\":" + n(color_a) + "},\"material\":0},"
+            "{\"attributes\":{\"POSITION\":" + n(position_b) + ",\"NORMAL\":" + n(normal) + ",\"COLOR_0\":" + n(color_b)
+            + "},\"indices\":" + n(index_b) + ",\"material\":1}]}],"
+            "\"materials\":[{\"name\":\"one\"},{\"name\":\"two\",\"doubleSided\":true}],";
+        std::string error;
+        std::optional<Model> model = parse(bin.glb(scene), "/x", &error);
+        require(model.has_value());
+        const Model& m = *model;
+        require(m.vertices.size() == 6 && m.indices.size() == 6);
+        require(m.warnings.empty());
+        // file (x, y, z) -> mirrored, moved: (-x, y, z - 5) -> game (-x, 5 - z, y)
+        const float expect[6][2] = {{0, 5}, {-1, 5}, {0, 6}, {-2, 5}, {-3, 5}, {-2, 6}};
+        for (int i = 0; i != 6; ++i) {
+            const Vertex& v = m.vertices[i];
+            require(near(v.position[0], expect[i][0]) && near(v.position[1], expect[i][1]) && near(v.position[2], 0));
+            require(near(v.normal[2], 1));
+            require(v.material == (i < 3 ? 0u : 1u));
+        }
+        // the mirror re-winds each triangle and the second's indices are rebased
+        require(m.indices[0] == 0 && m.indices[1] == 2 && m.indices[2] == 1);
+        require(m.indices[3] == 3 && m.indices[4] == 5 && m.indices[5] == 4);
+        // the file's tangent +x is the game's -x after the mirror, and its w flips
+        for (int i = 0; i != 3; ++i)
+            require(near(m.vertices[i].tangent[0], -1) && near(m.vertices[i].tangent[3], -1));
+        require(near(m.vertices[0].color[0], 1) && near(m.vertices[0].color[1], 0) && near(m.vertices[0].color[3], 1));
+        require(near(m.vertices[2].color[2], 1) && std::fabs(m.vertices[2].color[3] - 128.0f / 255.0f) < 1e-4f);
+        require(near(m.vertices[0].uv[1], 1) && near(m.vertices[1].uv[0], 1));
+        // the second primitive: float rgb, no uv, a tangent made up, perpendicular to the normal
+        for (int i = 3; i != 6; ++i) {
+            const Vertex& v = m.vertices[i];
+            require(near(v.color[0], 0.5f) && near(v.color[1], 0.25f) && near(v.color[2], 1) && near(v.color[3], 1));
+            require(near(v.uv[0], 0) && near(v.uv[1], 0));
+            require(near(v.tangent[2], 0) && near(v.tangent[3], 1));
+            require(near(v.tangent[0] * v.tangent[0] + v.tangent[1] * v.tangent[1], 1));
+        }
+        require(m.materials.size() == 2 && m.materials[1].double_sided && !m.materials[0].double_sided);
+        co_return;
+    };
+
+    // A vertex shared by a triangle and its mirror image in UV space is
+    // split, so that each triangle's corners agree on the handedness the
+    // renderers take from its first vertex
+    define_test("gltf_mirrored_uvs_split") {
+        Bin bin;
+        const int position = bin.add(floats({0, 0, 0,  1, 0, 0,  1, 0, -1,  0, 0, -1}),
+                                     "\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"");
+        const int normal = bin.add(floats({0, 1, 0,  0, 1, 0,  0, 1, 0,  0, 1, 0}),
+                                   "\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"");
+        // triangle (0, 1, 2) maps upright; (0, 2, 3) is folded back over it
+        const int uv = bin.add(floats({0, 1,  1, 1,  1, 0,  1, 1}), "\"componentType\":5126,\"count\":4,\"type\":\"VEC2\"");
+        std::vector<std::uint8_t> index_bytes;
+        put_u16s(index_bytes, {0, 1, 2,  0, 2, 3});
+        const int index = bin.add(index_bytes, "\"componentType\":5123,\"count\":6,\"type\":\"SCALAR\"");
+        auto n = [](int i) { return std::to_string(i); };
+        const std::string scene = "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{"
+            "\"POSITION\":" + n(position) + ",\"NORMAL\":" + n(normal) + ",\"TEXCOORD_0\":" + n(uv) + "},\"indices\":" + n(index) + "}]}],";
+        std::string error;
+        std::optional<Model> model = parse(bin.glb(scene), "/x", &error);
+        require(model.has_value());
+        const Model& m = *model;
+        // vertices 0 and 2 are used by both triangles: two copies
+        require(m.vertices.size() == 6 && m.indices.size() == 6);
+        float w[2];
+        for (std::size_t t = 0; t != 2; ++t) {
+            w[t] = m.vertices[m.indices[3 * t]].tangent[3];
+            for (std::size_t c = 0; c != 3; ++c) {
+                const Vertex& v = m.vertices[m.indices[3 * t + c]];
+                require(v.tangent[3] == w[t]);
+                require(near(v.normal[2], 1));
+                require(near(v.tangent[0] * v.normal[0] + v.tangent[1] * v.normal[1] + v.tangent[2] * v.normal[2], 0));
+            }
+        }
+        require(w[0] == 1.0f && w[1] == -1.0f);
+        // a copy is its original's twin
+        for (std::size_t c = 0; c != 3; ++c) {
+            const std::uint32_t i = m.indices[3 + c];
+            if (i >= 4) {
+                bool twin = false;
+                for (std::size_t k = 0; k != 4; ++k)
+                    twin = twin || (std::memcmp(m.vertices[i].position, m.vertices[k].position, sizeof(float) * 3) == 0
+                                    && std::memcmp(m.vertices[i].uv, m.vertices[k].uv, sizeof(float) * 2) == 0);
+                require(twin);
+            }
+        }
+        co_return;
+    };
+
+    // Sizes the parser's own validation would let through: a stride that
+    // wraps its arithmetic, a view past its buffer, an accessor past its
+    // view, and a sparse accessor are each refused before anything reads
+    // through them; names that are not UTF-8 come back clean
+    define_test("gltf_refuses_what_validation_misses") {
+        const std::string scene_head = "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],";
+        auto mesh = [](int position) {
+            return "\"meshes\":[{\"name\":\"m\\u0041\",\"primitives\":[{\"attributes\":{\"POSITION\":" + std::to_string(position) + "}}]}],";
+        };
+        std::string error;
+        {
+            Bin bin;
+            const int p = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}), kVec3x3, ",\"byteStride\":4611686018427387904");
+            require(!parse(bin.glb(scene_head + mesh(p)), "/x", &error).has_value());
+            require(error.find("stride") != std::string::npos);
+        }
+        {
+            Bin bin;
+            const int p = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}), kVec3x3, ",\"byteStride\":13");
+            require(!parse(bin.glb(scene_head + mesh(p)), "/x", &error).has_value());
+        }
+        {
+            // a legitimate stride: three positions in 16-byte slots
+            Bin bin;
+            const int p = bin.add(floats({0, 0, 0, 9,  1, 0, 0, 9,  0, 0, -1, 9}), kVec3x3, ",\"byteStride\":16");
+            std::optional<Model> m = parse(bin.glb(scene_head + mesh(p)), "/x", &error);
+            require(m.has_value());
+            require(m->vertices.size() == 3 && near(m->vertices[1].position[0], 1) && near(m->vertices[2].position[1], 1));
+        }
+        {
+            // four positions claimed of a view that holds three
+            Bin bin;
+            const int p = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}), "\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"");
+            require(!parse(bin.glb(scene_head + mesh(p)), "/x", &error).has_value());
+        }
+        {
+            // the view claims more than the buffer has
+            Bin bin;
+            const int p = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}), kVec3x3);
+            std::vector<std::uint8_t> file = bin.glb(scene_head + mesh(p));
+            std::string text(file.begin(), file.end());
+            const std::size_t at = text.find("\"byteLength\":36}");
+            require(at != std::string::npos);
+            file[at + 13] = '9';    // 96
+            require(!parse(file, "/x", &error).has_value());
+        }
+        {
+            Bin bin;
+            const int p = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}),
+                                  std::string(kVec3x3) + ",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":0,\"componentType\":5125},"
+                                  "\"values\":{\"bufferView\":0}}");
+            require(!parse(bin.glb(scene_head + mesh(p)), "/x", &error).has_value());
+            require(error.find("sparse") != std::string::npos);
+        }
+        require(utf8_clean("plain") == "plain");
+        require(utf8_clean("caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x9A\x80") == "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x9A\x80");
+        require(utf8_clean("a\x80" "b\xC3" "c\xED\xA0\x80" "d\xC0\xAF" "e\x01" "f\xF4\x90\x80\x80") == "a?b?c???d??e?f????");
+        {
+            // a material name with a stray byte comes back clean, as do the warnings that quote it
+            Bin bin;
+            const int p = bin.add(floats({0, 0, 0,  1, 0, 0,  0, 0, -1}), kVec3x3);
+            std::string scene = scene_head + "\"meshes\":[{\"name\":\"hull\xFF\",\"primitives\":[{\"attributes\":{\"POSITION\":"
+                + std::to_string(p) + "},\"material\":0}]}],\"materials\":[{\"name\":\"paint\x80\"}],";
+            std::optional<Model> m = parse(bin.glb(scene), "/x", &error);
+            require(m.has_value());
+            require(m->materials[0].name == "paint?");
+            require(!m->warnings.empty());      // no NORMAL
+            for (const std::string& w : m->warnings)
+                require(utf8_clean(w) == w);
+            require(m->warnings[0].find("hull?") != std::string::npos);
         }
         co_return;
     };

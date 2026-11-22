@@ -115,7 +115,11 @@ namespace wry {
         // A PNG decoded by from_png, premultiplied if asked, as
         // WryRenderContext's newTextureFromResource does
         void image(std::filesystem::path const& path, bool premultiplied);
-        // A mesh file by gltf::load (io/gltf.hpp)
+        // A mesh file by gltf::load (io/gltf.hpp).  The file's and its
+        // .bin's modification times are noted before it is read, and a
+        // take gives the model only if they still stand: a file rewritten
+        // since is read again by the caller, so what a caller caches
+        // under the times it sees is what those times hold
         void model(std::filesystem::path const& path);
         // The symbol atlas at `path`, decoded, and its field by
         // symbol_sdf_for_atlas_parallel (from the cache beside it, read
@@ -140,11 +144,18 @@ namespace wry {
         // Until every request not yet taken has finished, without taking
         void wait();
 
+        // (for the tasks: a model and the times its files had when read)
+        struct StampedModel {
+            gltf::Model model;
+            std::filesystem::file_time_type stamps[2];     // the file's, its .bin's (min() if absent)
+        };
+        static void stamps_of(std::filesystem::path const& path, std::filesystem::file_time_type out[2]);
+
     private:
 
         coroutine::Nursery* _scope;
         std::map<std::pair<std::string, bool>, std::shared_ptr<Slot<matrix<RGBA8Unorm_sRGB>>>> _images;
-        std::map<std::string, std::shared_ptr<Slot<gltf::Model>>> _models;
+        std::map<std::string, std::shared_ptr<Slot<StampedModel>>> _models;
         std::map<std::string, std::shared_ptr<Slot<SymbolAtlas>>> _symbol_atlases;
 
     };

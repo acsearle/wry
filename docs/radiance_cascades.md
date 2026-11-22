@@ -54,7 +54,7 @@ and `WorldState::_regenerate_uniforms()` in `client/client/game/world_state.cpp`
    so ground shadows are exact; the 25% margin catches casters above the
    ground near the screen edge. The board is not drawn (it cannot cast);
    symbol slabs march their glyph along the light rays
-   (`symbol_shadow_fragment_function`); meshes use `shadow_fragment_function`
+   (`symbol_shadow_fragment_function`); meshes use `pool_shadow_fragment_function`
    (alpha test only). Slope-scaled bias 1.
 2. **G-buffer** (one render pass, raster order groups): albedo, normal,
    material (r = baked/decal occlusion, g = roughness, b = metallic), linear

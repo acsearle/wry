@@ -84,9 +84,6 @@ namespace wry {
         // vertices and indices.  Returns the mesh's id.
         int add(std::string name, const gltf::Model& model);
 
-        // The id of the first mesh of that name, or -1
-        int find(const std::string& name) const;
-
     };
 
     // A mesh's run of a frame's instances, laid end to end by mesh

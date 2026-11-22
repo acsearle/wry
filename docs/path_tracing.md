@@ -230,8 +230,9 @@ The reference save `pt_reference` stepped to head 400, default zoom,
 
 ## 7. Known differences that are not lighting
 
-- Mesh alpha testing (`albedo.a < 0.5` discards in the raster) is not
-  modelled; no mesh texture has alpha today.
+- Mesh alpha testing (a cut-out material's coverage below its cutoff
+  discards in the raster) was not modelled as built; see docs/meshes.md
+  stage 4 for where that stands.
 - Raster pixels with no surface (board holes) show the prefiltered sky
   dimly; the reference shows the sky itself.  Mask them in comparisons.
 - The cursor tile is hidden in path-trace mode.

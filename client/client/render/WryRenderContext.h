@@ -202,6 +202,19 @@
                                           withPixelFormat:(MTLPixelFormat)pixelFormat
                                                  cellSize:(NSUInteger)cell;
 
+// A mesh material's map (docs/meshes.md), from an image file by its path
+// from the working directory: straight alpha, as glTF's textures are
+// (nothing here multiplies colour by alpha), with the mips of
+// -generateMipmapsForTexture:cellSize:straightAlpha: (cell 0, straight),
+// made once per process and shared (assetCache; the same entry as the
+// straight, cell-0 loader above makes).  nil if the file is missing or is
+// not a PNG libpng accepts, with the reason in `error` if given: unlike
+// the loaders above this never aborts, since a mesh file names its
+// images.
+- (nullable id<MTLTexture>)materialTextureFromFile:(const std::filesystem::path&)path
+                                       pixelFormat:(MTLPixelFormat)pixelFormat
+                                             error:(nullable std::string*)error;
+
 // ---- Scene backdrop helpers --------------------------------------------
 
 // Enumerate the file stems of every "<prefix>*.<ext>" in the resource

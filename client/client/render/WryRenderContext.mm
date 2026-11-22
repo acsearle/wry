@@ -487,6 +487,42 @@
     return texture;
 }
 
+- (id<MTLTexture>)materialTextureFromFile:(const std::filesystem::path&)path
+                              pixelFormat:(MTLPixelFormat)pixelFormat
+                                    error:(std::string*)error
+{
+    std::filesystem::path stem = path;
+    const std::string extension = stem.extension().string();
+    stem.replace_extension();
+    NSString* name = [NSString stringWithUTF8String:stem.c_str()];
+    NSString* type = [NSString stringWithUTF8String:(extension.empty() ? "" : extension.c_str() + 1)];
+    if (!name || !type) {
+        if (error)
+            *error = "the path is not UTF-8";
+        return nil;
+    }
+    NSString* key = [self assetKeyForResource:name ofType:type
+                                       recipe:[NSString stringWithFormat:@"texture/%lu/straight/kernel0",
+                                               (unsigned long)pixelFormat]];
+    if (id<MTLTexture> cached = self.assetCache[key])
+        return cached;
+    wry::LoadTimer timer("material texture ", path.c_str());
+    std::optional<wry::matrix<wry::RGBA8Unorm_sRGB>> image;
+    if (_assetPreload)
+        image = _assetPreload->take_image(path, false);
+    if (!image)
+        image = wry::try_from_png(path.c_str(), error);
+    if (!image || !image->minor() || !image->major()) {
+        if (error && error->empty())
+            *error = "an empty image";
+        return nil;
+    }
+    id<MTLTexture> texture = [self newTextureWithImage:*image pixelFormat:pixelFormat mipmapped:YES label:name];
+    [self generateMipmapsForTexture:texture cellSize:0 straightAlpha:YES];
+    self.assetCache[key] = texture;
+    return texture;
+}
+
 // The symbol atlas: mip storage for the renderer to fill once level 0 is
 // final, and straight alpha (see above)
 - (id<MTLTexture>)newTextureWithMipStorageFromResource:(NSString*)name

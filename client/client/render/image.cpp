@@ -33,6 +33,28 @@ namespace wry {
     // perceptually more distinguishable.  GPU makes it free.  Makes meddling
     // with the images hard though.
     
+    std::optional<matrix<RGBA8Unorm_sRGB>> try_from_png(const char* path, std::string* error) {
+        png_image a;
+        memset(&a, 0, sizeof(a));
+        a.version = PNG_IMAGE_VERSION;
+        if (!png_image_begin_read_from_file(&a, path)) {
+            if (error)
+                *error = a.message;
+            png_image_free(&a);
+            return std::nullopt;
+        }
+        a.format = PNG_FORMAT_RGBA;
+        matrix<RGBA8Unorm_sRGB> result(a.height, a.width);
+        if (!png_image_finish_read(&a, nullptr, result.data(), (png_int_32) result.stride_bytes(), nullptr)) {
+            if (error)
+                *error = a.message;
+            png_image_free(&a);
+            return std::nullopt;
+        }
+        png_image_free(&a);
+        return result;
+    }
+
     matrix<RGBA8Unorm_sRGB> from_png(StringView v) {
         png_image a;
         memset(&a, 0, sizeof(a));

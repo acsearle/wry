@@ -7,7 +7,10 @@
 
 #include "asset_preload.hpp"
 
+#include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <unistd.h>   // mkdtemp (test)
 #include <system_error>
 
 #include "load_timing.hpp"
@@ -56,9 +59,15 @@ namespace wry {
 
         // A file that cannot be read publishes nothing: the synchronous
         // load reports why
-        coroutine::Task decode_model(Publisher<gltf::Model> out, std::string path) {
+        coroutine::Task decode_model(Publisher<AssetPreload::StampedModel> out, std::string path) {
             LoadTimer timer("preload model ", path.c_str());
-            out.value = gltf::load(path);
+            AssetPreload::StampedModel result;
+            AssetPreload::stamps_of(path, result.stamps);
+            std::optional<gltf::Model> model = gltf::load(path);
+            if (model) {
+                result.model = std::move(*model);
+                out.value = std::move(result);
+            }
             co_return;
         }
 
@@ -123,7 +132,7 @@ namespace wry {
         std::string key = path.string();
         if (_models.contains(key))
             return;
-        auto slot = std::make_shared<Slot<gltf::Model>>();
+        auto slot = std::make_shared<Slot<StampedModel>>();
         _models.emplace(key, slot);
         _scope->soon(decode_model(Publisher(std::move(slot)), key));
     }
@@ -160,8 +169,27 @@ namespace wry {
         return take_from(_images, std::make_pair(path.string(), premultiplied));
     }
 
+    void AssetPreload::stamps_of(std::filesystem::path const& path, std::filesystem::file_time_type out[2]) {
+        std::filesystem::path bin = path;
+        bin.replace_extension(".bin");
+        std::error_code ec;
+        out[0] = std::filesystem::last_write_time(path, ec);
+        if (ec)
+            out[0] = std::filesystem::file_time_type::min();
+        out[1] = std::filesystem::last_write_time(bin, ec);
+        if (ec)
+            out[1] = std::filesystem::file_time_type::min();
+    }
+
     std::optional<gltf::Model> AssetPreload::take_model(std::filesystem::path const& path) {
-        return take_from(_models, path.string());
+        std::optional<StampedModel> stamped = take_from(_models, path.string());
+        if (!stamped)
+            return std::nullopt;
+        std::filesystem::file_time_type now[2];
+        stamps_of(path, now);
+        if ((now[0] != stamped->stamps[0]) || (now[1] != stamped->stamps[1]))
+            return std::nullopt;    // rewritten since it was read
+        return std::move(stamped->model);
     }
 
     std::optional<AssetPreload::SymbolAtlas> AssetPreload::take_symbol_atlas(std::filesystem::path const& path) {
@@ -206,6 +234,57 @@ namespace wry {
         }
         require(!preload.take_image("no_such_asset_preload_test.png", false).has_value());
         require(!preload.take_model("never_requested.gltf").has_value());
+        co_return;
+    };
+
+    // A preloaded model is given only while its file is as it was read:
+    // rewritten since (a newer modification time), the take is empty and
+    // the caller reads the file itself
+    define_test("asset_preload_model_stamp") {
+        char pattern[] = "/tmp/wry-preload-test-XXXXXX";
+        char* made = mkdtemp(pattern);
+        require(made);
+        const std::filesystem::path directory(made);
+        const std::filesystem::path file = directory / "triangle.gltf";
+        auto write = [&] {
+            // one triangle, its positions in a data URI
+            const char text[] =
+                "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+                "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+                "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],"
+                "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+                "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}]}";
+            FILE* f = std::fopen(file.c_str(), "wb");
+            require(f);
+            require(std::fwrite(text, 1, sizeof(text) - 1, f) == sizeof(text) - 1);
+            require(std::fclose(f) == 0);
+        };
+        write();
+        {
+            coroutine::Nursery scope;
+            AssetPreload preload(&scope);
+            preload.model(file);
+            [[maybe_unused]] std::ptrdiff_t cancelled = co_await scope.join();
+            std::optional<gltf::Model> model = preload.take_model(file);
+            require(model.has_value());
+            require(model->vertices.size() == 3 && model->indices.size() == 3);
+            require(!preload.take_model(file).has_value());     // consumed
+        }
+        {
+            coroutine::Nursery scope;
+            AssetPreload preload(&scope);
+            preload.model(file);
+            [[maybe_unused]] std::ptrdiff_t cancelled = co_await scope.join();
+            // the same bytes, a later time
+            std::error_code ec;
+            const auto before = std::filesystem::last_write_time(file, ec);
+            write();
+            std::filesystem::last_write_time(file, before + std::chrono::seconds(5), ec);
+            require(!ec);
+            require(!preload.take_model(file).has_value());
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(directory, ec);
         co_return;
     };
 

@@ -107,13 +107,6 @@ namespace wry {
                    model.indices.data(), model.indices.size(), material_base);
     }
 
-    int MeshPoolData::find(const std::string& name) const {
-        for (std::size_t i = 0; i != names.size(); ++i)
-            if (names[i] == name)
-                return (int)i;
-        return -1;
-    }
-
     void MeshDrawList::reset(std::size_t mesh_count) {
         batches.resize(mesh_count);
         for (Batch& b : batches) {
@@ -210,7 +203,7 @@ namespace wry {
             require(i < pool.vertices.size());
         for (const PoolVertex& v : pool.vertices)
             require(v.material < pool.materials.size());
-        require(pool.find("b") == 1 && pool.find("c") == 3 && pool.find("missing") == -1);
+        require(pool.names.size() == 4 && pool.names[1] == "b" && pool.names[3] == "c");
 
         MeshDrawList list;
         list.reset(pool.meshes.size());
@@ -248,7 +241,8 @@ namespace wry {
     // Two models into one pool: the second's materials follow the
     // first's and its vertices name them there; an image both use is
     // listed once; colours become 16-bit; a model without materials
-    // still gets a table entry
+    // still gets a table entry; a mesh is double-sided exactly when a
+    // material its triangles use is
     define_test("mesh_pool_models") {
         auto model_with = [](std::size_t materials, std::initializer_list<const char*> images) {
             gltf::Model m;
@@ -296,7 +290,17 @@ namespace wry {
         require(v.position[0] == 1.0f && v.normal[2] == 1.0f && v.tangent[3] == -1.0f && v.coordinate[0] == 0.25f);
         require(v.color[0] == 65535 && v.color[1] == 32768 && v.color[2] == 65535 && v.color[3] == 65535);
         require(pool.indices[3] == 3 && pool.indices[8] == 8);
-        require(pool.find("second") == 1);
+        require(pool.names[1] == "second");
+        // a mesh is double-sided if a material one of its triangles uses is
+        require(!pool.meshes[0].double_sided && !pool.meshes[1].double_sided);
+        gltf::Model fence = model_with(2, {});
+        fence.materials[1].double_sided = true;     // the one its vertices name
+        require(pool.add("fence", fence) == 3);
+        require(pool.meshes[3].double_sided);
+        gltf::Model wall = model_with(2, {});
+        wall.materials[0].double_sided = true;      // not the one its vertices name
+        require(pool.add("wall", wall) == 4);
+        require(!pool.meshes[4].double_sided);
         co_return;
     };
 

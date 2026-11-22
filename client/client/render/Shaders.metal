@@ -981,8 +981,8 @@ namespace deferred {
             discard_fragment();
 
         // A back face is lit on its own side
-        float3 N = front_facing ? in.normal_world : -in.normal_world;
-        float3 normal = pool_shading_normal(N, in.tangent_world, in.handedness, surface.tangent_normal);
+        float3 normal = pool_shading_normal(in.normal_world, in.tangent_world, in.handedness,
+                                            surface.tangent_normal, !front_facing);
 
         FragmentFunctionOutput out;
         out.light = half4(half3(surface.emission), 1.0h);

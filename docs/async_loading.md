@@ -104,7 +104,8 @@ Both builds are byte-identical (asserted by the test).
 ## What changed
 
 - `render/asset_preload.{hpp,cpp}`: AssetPreload, owned by
-  WryRenderContext.  `image` / `mesh` / `symbol_field` start a task on the
+  WryRenderContext.  `image` / `mesh` (since 2026-11-22 `model`: glTF,
+  docs/meshes.md) / `symbol_field` start a task on the
   process scope; `take_*` waits for it (std::mutex + condition_variable:
   the publisher's unlock happens-before the taker's lock) and consumes the
   entry; `wait()` waits for everything outstanding.  A task destroyed
