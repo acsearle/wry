@@ -120,8 +120,15 @@ typedef struct {
     unsigned int count;
 } WryPathTraceNode;
 
+// WryPathTraceTriangle::index: the triangle's index among the mesh's
+// input triangles, and what the walk needs of its material before it can
+// take a hit
+#define WRY_PT_TRIANGLE_INDEX 0x3FFFFFFFu
+#define WRY_PT_TRIANGLE_TWO_SIDED 0x80000000u   // primary rays meet its back too (a double-sided material)
+#define WRY_PT_TRIANGLE_CUT_OUT 0x40000000u     // its coverage is tested (a material with an alpha cutoff)
+
 // A triangle's corners in object space, and its index among the mesh's
-// input triangles (its vertices' attributes)
+// input triangles (its vertices' attributes) with the flags above
 typedef struct {
     float p0[3];
     float p1[3];

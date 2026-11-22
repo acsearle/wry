@@ -1,8 +1,7 @@
 # Meshes: one pool, glTF, bindless materials
 
-Status: IN PROGRESS on branch `meshes` (started 2026-11-22).  Stages 0 to
-3 and the catalog of stage 5 are built; stage 4 and the clean-up are
-left.  This file is the plan, the decisions and
+Status: BUILT on branch `meshes` (2026-11-22), stages 0 to 5; not merged.
+What is left is under "Open".  This file is the plan, the decisions and
 the log; docs/todo.md and docs/done.md point here.
 
 ## Why
@@ -180,8 +179,37 @@ frame.
    rays; nothing ships with a cut-out, emissive or clear-coat material to
    exercise those paths.  (Material images were premultiplied as first
    built; the review's fixes load them straight.)
-4. **Material features**: the factors, one occlusion-roughness-metallic
-   map, alpha mask and cutoff, double-sided, emissive, clear-coat.
+4. **Material features.**  DONE 2026-11-22.  The data and the raster
+   shaders came with stage 3; this stage made the path tracer agree and
+   exercised every path.
+   - `meshes/material_test.gltf` (assets `tools/material_test_gen.py`;
+     in the catalog as `material_test`): one mesh, eight materials, a
+     sample a cell apart for each feature: vertex colour; a
+     metallic-roughness map; a normal map with occlusion at scale 1 and
+     at scale 0.25 / strength 0.5; a cut-out grating (alpha MASK),
+     double-sided and single-sided; an emissive map with a factor and
+     strength 4; clear-coat.  Its grating's transparent texels are
+     magenta, so a premultiplied or uncut read would show.
+   - The path tracer's triangles carry two flags from their material
+     (PathTraceTypes.h): primary rays now meet the back of a
+     double-sided material, and every ray tests a cut-out material's
+     coverage at the hit (the raster's test, at the map's finest level)
+     and passes through its holes.  The BVH triangles are rebuilt when
+     the material table changes as well as the pool.
+   - A mesh with a double-sided material is drawn unculled, and its
+     single-sided materials' back faces are discarded per fragment.
+   Check: `mesh-preview "material_test"` in the raster and path-traced
+   (64 samples), and again turned 180 degrees: the two renderers agree on
+   every sample, including the holes and their shadows, the bump scale,
+   the emission and the varnish; from behind, the double-sided grating
+   shows and the single-sided one does not (its shadow still falls); no
+   magenta fringe.  The picture is assets `mesh_material_test.png`
+   (raster, path-traced, path-traced normals; then both from behind).
+   Clean under Metal API and shader validation; the reference frames are
+   unchanged; Debug and Release suites pass.
+   Differences that remain between the renderers here are lighting, not
+   materials: the path tracer shows the emissive sample lighting the
+   ground, which the raster cannot.
 5. **A mesh catalog.**  DONE 2026-11-22 (ahead of stage 4, whose test
    asset needs a way onto the board).  `assets/meshes.json` (in the repo;
    copied into the bundle with the other text assets) lists the meshes
@@ -201,9 +229,42 @@ frame.
    catalog mesh on a tile to look at it in either renderer;
    `mesh-preview "off"` clears them.
    Check: all reference frames identical to stage 3's.
-   Left: deleting the old .obj / .mtl files (after stage 4).
+   Clean-up: the generators' old outputs (ship_*.obj, ship.mtl,
+   sandbox.obj / .mtl, stockpile.obj / .mtl) are deleted from the assets
+   folder (copies in `backup_2026-11-22/`).  Kept there: furnace.obj,
+   mine.obj and Container20_Proxy.obj, which `obj2gltf.py` converts
+   (their commands are in the script's header and below), and antony's
+   other .obj files, which the game never loaded.
 
-## Notes for later stages
+       obj2gltf.py furnace.obj meshes/furnace.gltf --name Furnace --metallic 1 --roughness 0.4969329950608704
+       obj2gltf.py mine.obj meshes/mine.gltf --name Mine --metallic 1 --roughness 0.4969329950608704
+       obj2gltf.py Container20_Proxy.obj meshes/container20.gltf --name Container20 --metallic 1 \
+           --roughness 0.4969329950608704 --base-color-texture ../testpattern.png \
+           --normal-texture ../Container20_Normal.png --occlusion-texture ../Container20_AO.png
+
+## Open
+
+- Not merged: `meshes` is a branch in the worktree
+  `~/Desktop/worktrees.nosync/wry-meshes`.  Nothing was run in a window;
+  every check was offscreen.
+- Adding a mesh: export glTF (.gltf + .bin + PNGs, +Y up, tangents on if
+  it has a normal map) or write one with `tools/gltf_write.py`, put it in
+  `~/Desktop/assets/meshes/`, add it to `assets/meshes.json`, and look at
+  it with `mesh-preview`.  A new ROLE needs a line in presentation.hpp
+  and a place in the scene that draws it.
+- An instance's transform must not mirror (see Notes).
+- The path tracer tests a cut-out's coverage at the map's finest level;
+  the raster filters by distance.  Far away the holes of a fine grating
+  differ between them.
+- Non-power-of-two material images get box-filtered mips (the kernel
+  filter needs powers of two), which for a cut-out bleeds the transparent
+  texels' colour into the smaller levels.
+- Texture memory is unmeasured for real art: see the first note below.
+- The furnace, mine and container are still conversions of old OBJs;
+  the truck mesh is gone from the game (truck2.obj is still in assets).
+- The mesh generators and converters live outside git.
+
+## Notes
 
 - Texture memory is the scaling limit, not draws: a unique 1024^2 albedo +
   normal + ORM set is about 16 MiB with mips, on top of the 237 MiB the

@@ -3,6 +3,7 @@
   "meshes": {
     "container20": { "file": "meshes/container20.gltf", "scale": 0.15 },
     "furnace": { "file": "meshes/furnace.gltf", "scale": 0.5, "offset": [0, 1, 0] },
+    "material_test": { "file": "meshes/material_test.gltf" },
     "mine": { "file": "meshes/mine.gltf", "scale": 0.5, "offset": [0, 1, 0] },
     "sandbox": { "file": "meshes/sandbox.gltf", "scale": 0.6 },
     "ship_hold": { "file": "meshes/ship_hold.gltf" },

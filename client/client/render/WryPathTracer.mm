@@ -67,6 +67,7 @@ namespace {
     // mesh pool (its buffers never change), whose vertices and indices
     // the kernel reads in place
     WryMeshPool* _meshSource;
+    WryMaterialTable* _meshMaterialSource;
     std::vector<WryPathTraceMesh> _meshTable;
     std::vector<simd_float3> _meshLo;
     std::vector<simd_float3> _meshHi;
@@ -143,12 +144,15 @@ namespace {
     _resolve = [_ctx newRenderPipelineStateWithDescriptor:descriptor];
 }
 
-// The meshes' BVHs, once per pool
+// The meshes' BVHs, once per pool and material table (a triangle carries
+// two facts about its material)
 - (void)makeMeshes:(const wry::PathTraceFrame&)frame {
     WryMeshPool* pool = frame.mesh_pool;
-    if (_nodes && (_meshSource == pool))
+    WryMaterialTable* materials = frame.mesh_materials;
+    if (_nodes && (_meshSource == pool) && (_meshMaterialSource == materials))
         return;
     _meshSource = pool;
+    _meshMaterialSource = materials;
     const std::vector<wry::PoolMesh>& meshes = [pool meshes];
     const PoolVertex* v = (const PoolVertex*)pool.vertexBuffer.contents;
     const unsigned int* index = (const unsigned int*)pool.indexBuffer.contents;
@@ -180,6 +184,15 @@ namespace {
             const WryPathTraceNode& root = bvh.nodes[0];
             _meshLo[k] = simd_make_float3(root.lo[0], root.lo[1], root.lo[2]);
             _meshHi[k] = simd_make_float3(root.hi[0], root.hi[1], root.hi[2]);
+        }
+        // What the walk must know of each triangle's material (its
+        // first vertex's, as everywhere) before it can take a hit
+        for (WryPathTraceTriangle& t : bvh.triangles) {
+            const unsigned input = t.index & WRY_PT_TRIANGLE_INDEX;
+            const unsigned material = v[index[source.index_offset + 3 * (std::size_t)input]].material;
+            t.index = input
+                | ([materials isDoubleSided:material] ? WRY_PT_TRIANGLE_TWO_SIDED : 0u)
+                | ([materials isCutOut:material] ? WRY_PT_TRIANGLE_CUT_OUT : 0u);
         }
         nodes.insert(nodes.end(), bvh.nodes.begin(), bvh.nodes.end());
         triangles.insert(triangles.end(), bvh.triangles.begin(), bvh.triangles.end());

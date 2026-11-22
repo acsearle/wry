@@ -77,8 +77,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, readonly) NSUInteger count;
 
-// Whether a material is double-sided (false past the table)
+// Whether a material is double-sided, and whether it cuts out by
+// coverage (an alpha cutoff above zero); false past the table
 - (BOOL)isDoubleSided:(NSUInteger)material;
+- (BOOL)isCutOut:(NSUInteger)material;
 
 // At AAPLBufferIndexMaterials of the fragment stage
 - (void)useWithRenderEncoder:(id<MTLRenderCommandEncoder>)encoder;

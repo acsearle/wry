@@ -269,6 +269,7 @@ namespace wry {
         static const Shipped shipped[] = {
             {"container20", "meshes/container20.gltf", 0.15f, {0.0f, 0.0f, 0.0f}},
             {"furnace", "meshes/furnace.gltf", 0.5f, {0.0f, 1.0f, 0.0f}},
+            {"material_test", "meshes/material_test.gltf", 1.0f, {0.0f, 0.0f, 0.0f}},
             {"mine", "meshes/mine.gltf", 0.5f, {0.0f, 1.0f, 0.0f}},
             {"sandbox", "meshes/sandbox.gltf", 0.6f, {0.0f, 0.0f, 0.0f}},
             {"ship_hold", "meshes/ship_hold.gltf", 1.0f, {0.0f, 0.0f, 0.0f}},
@@ -707,7 +708,7 @@ namespace wry {
     // naming a missing mesh warns and draws nothing
     define_test("presentation_mesh_catalog") {
         Presentation const d = default_presentation();
-        require(d.mesh.meshes.size() == 7);
+        require(d.mesh.meshes.size() == 8);
         for (int r = 0; r != MESH_ROLE_COUNT; ++r)
             require(d.mesh.role(r) != nullptr);
         require(d.mesh.role(MESH_ROLE_CONTAINER)->scale == 0.15f);

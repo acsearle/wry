@@ -125,6 +125,7 @@
     // to the encoders
     std::vector<id<MTLTexture>> _textures;
     std::vector<bool> _doubleSided;
+    std::vector<bool> _cutOut;
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device
@@ -170,6 +171,7 @@
         };
         _count = materials.size();
         _doubleSided.resize(materials.size());
+        _cutOut.resize(materials.size());
         // Metal refuses empty buffers: at least one entry's room
         std::vector<MeshMaterial> table(std::max<std::size_t>(materials.size(), 1), MeshMaterial{});
         for (std::size_t i = 0; i != materials.size(); ++i) {
@@ -182,6 +184,7 @@
             table[i].emissive = or_white(m.emissive);
             table[i]._reserved = 0;
             _doubleSided[i] = (m.values.flags & WRY_MATERIAL_DOUBLE_SIDED) != 0;
+            _cutOut[i] = m.values.alpha_cutoff > 0.0f;
         }
         _buffer = [device newBufferWithBytes:table.data()
                                       length:table.size() * sizeof(MeshMaterial)
@@ -193,6 +196,10 @@
 
 - (BOOL)isDoubleSided:(NSUInteger)material {
     return (material < _doubleSided.size()) && _doubleSided[material];
+}
+
+- (BOOL)isCutOut:(NSUInteger)material {
+    return (material < _cutOut.size()) && _cutOut[material];
 }
 
 - (void)useWithRenderEncoder:(id<MTLRenderCommandEncoder>)encoder {

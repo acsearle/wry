@@ -189,10 +189,35 @@ namespace path_trace {
         return true;
     }
 
+    // Whether a ray that meets a cut-out triangle at these barycentrics
+    // meets its material or a hole: the raster's coverage test (the base
+    // colour's alpha times the factor's and the vertices'), at the map's
+    // finest level
+    static bool mesh_covered(Scene s, WryPathTraceMesh mesh, uint triangle, float2 barycentric)
+    {
+        constexpr sampler trilinear(mag_filter::linear,
+                                    min_filter::linear,
+                                    mip_filter::linear,
+                                    s_address::repeat,
+                                    t_address::repeat);
+        uint base = mesh.index_offset + 3u * triangle;
+        PoolVertex v0 = s.vertices[s.indices[base]];
+        PoolVertex v1 = s.vertices[s.indices[base + 1]];
+        PoolVertex v2 = s.vertices[s.indices[base + 2]];
+        float b1 = barycentric.x, b2 = barycentric.y, b0 = 1.0f - b1 - b2;
+        float2 uv = b0 * pool_coordinate(v0) + b1 * pool_coordinate(v1) + b2 * pool_coordinate(v2);
+        float alpha = (b0 * float(v0.color[3]) + b1 * float(v1.color[3]) + b2 * float(v2.color[3])) * (1.0f / 65535.0f);
+        MeshMaterial material = s.materials[v0.material];
+        float coverage = float(material.base_color.sample(trilinear, uv, level(0.0f)).a)
+            * material.base_color_factor.a * alpha;
+        return !(coverage < material.alpha_cutoff);
+    }
+
     // A mesh instance: its BVH, in object space.  The object-space
     // direction is not renormalized, so its distances are the world's.
-    // Primary rays pass back faces, as the raster culls them; light and
-    // shadow rays see both sides
+    // Primary rays pass back faces, as the raster culls them, unless the
+    // material is double-sided; light and shadow rays see both sides.
+    // Every ray passes a cut-out material's holes
     static bool mesh_intersect(Scene s, uint index, float3 o, float3 d, Query q, thread Hit& hit)
     {
         WryPathTraceMeshInstance instance = s.instances[index];
@@ -221,10 +246,13 @@ namespace path_trace {
                     float t;
                     float2 uv;
                     bool front;
-                    if (triangle_intersect(tri, om, dm, best, t, uv, front) && (front || !q.primary)) {
+                    if (triangle_intersect(tri, om, dm, best, t, uv, front)
+                        && (front || !q.primary || (tri.index & WRY_PT_TRIANGLE_TWO_SIDED))
+                        && (!(tri.index & WRY_PT_TRIANGLE_CUT_OUT)
+                            || mesh_covered(s, mesh, tri.index & WRY_PT_TRIANGLE_INDEX, uv))) {
                         best = t;
                         found = true;
-                        hit.triangle = tri.index;
+                        hit.triangle = tri.index & WRY_PT_TRIANGLE_INDEX;
                         hit.barycentric = uv;
                         if (q.any)
                             break;
