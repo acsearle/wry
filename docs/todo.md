@@ -106,7 +106,7 @@ Rendering, the look and the visual UI, parked by antony 2026-11-22 while the wor
 - WryWorldScene _mapTexture[2] double buffer: the same hazard as the SpriteAtlas::commit one (fixed 2026-11-08; see done.md), NOT fixed: replaceRegion into the back texture is safe only because map builds are >= 1 s apart, not by a GPU edge (stamp the texture with the arena's frame value when sampled and defer the upload until signaledValue reaches it).  Also: if SpriteAtlas::release is ever called, the freed region needs the same stamp before reuse
 
 ### Ideas (were "For consideration")
-- Meshes (one pool, glTF, bindless materials, a catalog): BUILT on branch `meshes`, not merged; see done.md and [meshes.md](meshes.md), whose "Open" section lists what is left (merge; real art and its texture memory; the path tracer's cut-out test at one mip level; non-power-of-two cut-out mips; generators outside git)
+- Meshes (one pool, glTF, bindless materials, a catalog): merged 2026-12-03; see done.md and [meshes.md](meshes.md), whose "Open" section lists what is left (real art and its texture memory; a look in a window; the path tracer's cut-out test at one mip level; non-power-of-two cut-out mips; generators outside git)
 - Consider adding variable fonts/optical weights.  Consider round-stroke-end font for SDF compatibility.  Consider stb\_font (vector at all?) and freetype (variable at all?) vs our font thing.  Optical weights may be expressible as SDF threshold, but design weight's won't be.
 - Consider if the symbol glyphs belong in a font.
 - wry2 contains a somewhat successful decal shadow experiment for rounded cubes

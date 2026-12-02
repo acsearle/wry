@@ -1,7 +1,7 @@
 # Meshes: one pool, glTF, bindless materials
 
-Status: BUILT on branch `meshes` (2026-11-22), stages 0 to 5; not merged.
-What is left is under "Open".  This file is the plan, the decisions and
+Status: BUILT 2026-11-22, stages 0 to 5 (branch `meshes`); MERGED into
+main 2026-12-03 (fast-forward to fea356c).  What is left is under "Open".  This file is the plan, the decisions and
 the log; docs/todo.md and docs/done.md point here.
 
 ## Why
@@ -244,10 +244,11 @@ frame.
 
 ## Open
 
-- Not merged: `meshes` is a branch in the worktree
-  `~/Desktop/worktrees.nosync/wry-meshes`.  Nothing was run in a window;
-  every check was offscreen (Debug with ASan + UBSan, Release, and the
-  suite under TSan with no reports).
+- Nothing was run in a window; every check was offscreen (Debug with
+  ASan + UBSan, Release, and the suite under TSan with no reports).
+  After the merge, main's Debug and Release suites and both smoke
+  scripts pass, and a new game with a container and the material test
+  mesh previewed draws as it did on the branch.
 - The last commit (the final review's fixes) has not itself been
   reviewed by a second agent.
 - Adding a mesh: export glTF (.gltf + .bin + PNGs, +Y up, tangents on if

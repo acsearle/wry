@@ -2,14 +2,14 @@
 
 Notes on finished todo items, moved here from docs/todo.md so that todo.md holds only what is still to do.  Each note sits under the same section heading it had in todo.md, with the item it finished; where an item was only partly done, todo.md keeps the remainder and points here.  Decisions recorded on decisions_2026-11-08.md are noted beside the items they settle.  Newest sections are appended at the bottom over time.
 
-## Done 2026-11-22 (branch meshes)
+## Done 2026-11-22 (branch meshes, merged 2026-12-03)
 
 ### Ideas (were "For consideration")
 - Ideas from constref@youtube's Vulkan tutorials: glTF, one global mesh buffer, bindless textures, one draw for all meshes.
   - DONE 2026-11-22 (stage 1 of docs/meshes.md): every mesh's vertices and indices live in one pool (render/mesh_pool.{hpp,cpp}, render/WryMeshPool.{h,mm}), drawn as one instanced draw per mesh per pass from a per-frame draw list; the path tracer reads the same buffers (its vertex copy is gone); WryMesh is deleted.  All reference frames (raster, path-traced, map, wireframe, a second scene in one process) are identical to main's.  OPEN (todo.md, meshes.md): stages 2 to 5
   - DONE 2026-11-22 (stage 2): materials are a table of texture handles in a buffer (ShaderTypes.h MeshMaterial, WryMaterialTable), indexed by a per-vertex material id; no draw binds a texture, and the path tracer's eight texture slots are gone.  All reference frames identical to main's; clean under Metal API and shader validation.  OPEN: stages 3 to 5
   - DONE 2026-11-22 (stage 3): meshes are glTF (io/gltf.{hpp,cpp} on vendored cgltf; io/Wavefront.* deleted), with a 64-byte PoolVertex (material index, tangent with handedness, 16-bit colour) and glTF-shaped materials (five maps and the factors); the Python generators in ~/Desktop/assets/tools write meshes/*.gltf.  Frames within one or two 8-bit levels of main's on meshes, identical elsewhere.  OPEN: stages 4 and 5
-  - DONE 2026-11-22 (stages 4 and 5): assets/meshes.json is the mesh catalog (files, scale, offset, and the roles the game draws), with `mesh-preview NAME [Coordinate] [YAW]` to look at any mesh in either renderer; glTF's material features (factors, cut-out, double-sided, emissive strength, clear-coat, vertex colour, normal scale, occlusion strength) are exercised by a test mesh and agree between the raster and the path tracer, which now honours double-sided and cut-out materials.  Three stage reviews by critic agents are logged in meshes.md.  OPEN: merge; see meshes.md "Open"
+  - DONE 2026-11-22 (stages 4 and 5): assets/meshes.json is the mesh catalog (files, scale, offset, and the roles the game draws), with `mesh-preview NAME [Coordinate] [YAW]` to look at any mesh in either renderer; glTF's material features (factors, cut-out, double-sided, emissive strength, clear-coat, vertex colour, normal scale, occlusion strength) are exercised by a test mesh and agree between the raster and the path tracer, which now honours double-sided and cut-out materials.  Three stage reviews by critic agents are logged in meshes.md.  MERGED into main 2026-12-03 (fast-forward to fea356c).  OPEN: see meshes.md "Open"
 
 ### Hazards
 - Tests and every offscreen/GUI session wrote into the real ~/Desktop/assets/saves, and the session logs keep only the newest ten, so scripted runs rotated real logs out.
